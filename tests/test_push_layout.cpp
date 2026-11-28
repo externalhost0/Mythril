@@ -56,8 +56,10 @@ namespace {
         const auto* words = static_cast<const uint32_t*>(spirv->getBufferPointer());
         out.spirv.assign(words, words + spirv->getBufferSize() / sizeof(uint32_t));
         PushLayouts layouts;
-        out.errors = CheckHeader(out.types, SpirvLayout(out.spirv), {}, layouts);
-        out.header = EmitHeader(path.filename().string(), out.types, {}, layouts, {});
+        HeaderOptions options;
+        options.ns = "shaders";
+        out.errors = CheckHeader(out.types, SpirvLayout(out.spirv), options, layouts);
+        out.header = EmitHeader(path.filename().string(), out.types, {}, layouts, options);
         return out;
     }
 
@@ -354,6 +356,7 @@ TEST_CASE("file namespaces put each struct in its declaring file's namespace and
     ReflectedTypes shared;
     shared.structs.push_back(*types.find("Inner"));
     HeaderOptions options;
+    options.ns = "shaders";
     options.fileNamespaces = true;
     const std::string sharedHeader = EmitHeader("shared.slang", shared, {}, {}, options);
     CHECK(sharedHeader.find("namespace shaders::shared {") != std::string::npos);
@@ -366,4 +369,19 @@ TEST_CASE("file namespaces put each struct in its declaring file's namespace and
     const std::string header = EmitHeader("valid.slang", own, {}, {}, options);
     CHECK(header.find("namespace shaders::valid {") != std::string::npos);
     CHECK(header.find("::shaders::shared::Inner ") != std::string::npos);
+
+    options.ns.clear();
+    const std::string bareSharedHeader = EmitHeader("shared.slang", shared, {}, {}, options);
+    CHECK(bareSharedHeader.find("namespace shared {") != std::string::npos);
+    CHECK(bareSharedHeader.find("shaders") == std::string::npos);
+    const std::string bareHeader = EmitHeader("valid.slang", own, {}, {}, options);
+    CHECK(bareHeader.find("namespace valid {") != std::string::npos);
+    CHECK(bareHeader.find("::shared::Inner ") != std::string::npos);
+    CHECK(bareHeader.find("shaders") == std::string::npos);
+
+    options.fileNamespaces = false;
+    const std::string globalHeader = EmitHeader("valid.slang", own, {}, {}, options);
+    CHECK(globalHeader.find("namespace") == std::string::npos);
+    CHECK(globalHeader.find("struct Push {") != std::string::npos);
+    CHECK(globalHeader.find("} // namespace") == std::string::npos);
 }

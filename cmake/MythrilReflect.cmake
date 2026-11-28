@@ -1,5 +1,5 @@
 # mythril_reflect_shaders(<target> [SOURCES|UNTYPED_SOURCES|MODULES|SEARCH_PATHS ...] [FILE_NAMESPACES] [MATRIX_LAYOUT ROW|COLUMN] [TYPES_HEADER|TYPES_NAMESPACE|NAMESPACE|SPIRV_DIR <value>])
-# writes <shader>.slang.spv to SPIRV_DIR and <shader>.shadergen.h with kSpirvFile in <ns>::<shader>, plus the push structs for SOURCES, structs from an imported module go in <module>.shadergen.h and the module must be in MODULES, FILE_NAMESPACES generates each file's structs in <ns>::<file stem>, build <target>_shaders to run only this step
+# writes <shader>.slang.spv to SPIRV_DIR and <shader>.shadergen.h with kSpirvFile in <shader> (inside NAMESPACE if one is given), plus the push structs for SOURCES, structs from an imported module go in <module>.shadergen.h and the module must be in MODULES, FILE_NAMESPACES generates each file's structs in <file stem> (inside NAMESPACE if one is given), build <target>_shaders to run only this step
 function(mythril_reflect_shaders target)
     cmake_parse_arguments(ARG "FILE_NAMESPACES" "MATRIX_LAYOUT;TYPES_HEADER;TYPES_NAMESPACE;NAMESPACE;SPIRV_DIR" "SOURCES;UNTYPED_SOURCES;MODULES;SEARCH_PATHS" ${ARGN})
     if(NOT ARG_SOURCES AND NOT ARG_UNTYPED_SOURCES)

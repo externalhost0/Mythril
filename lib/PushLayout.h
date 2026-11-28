@@ -80,7 +80,7 @@ namespace mythril {
     struct HeaderOptions {
         std::string typesHeader = "mythril/ShaderTypes.h";
         std::string typesNamespace = "mythril::shader";
-        std::string ns = "shaders";
+        std::string ns;
         // generate the structs a file declares in <ns>::<file stem> instead of <ns>, so two files can declare the same name
         bool fileNamespaces = false;
         SlangMatrixLayoutMode matrixMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;

@@ -138,7 +138,7 @@ namespace {
         if (!std::filesystem::exists(source))
             return Fail("shader '{}' does not exist", source.string());
         if (!IsIdentifier(Stem(source)))
-            return Fail("shader '{}' needs a file name that is a C++ identifier, its data goes in namespace {}::<name>", source.string(), options.ns);
+            return Fail("shader '{}' needs a file name that is a C++ identifier, its data goes in namespace {}", source.string(), QualifiedName(options.ns, "<name>"));
         std::string diagnostics;
         Slang::ComPtr<slang::IComponentType> linked = compiler.linkFromDisk(source, diagnostics);
         if (!linked)

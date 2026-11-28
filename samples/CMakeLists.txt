@@ -85,7 +85,7 @@ macro(ADD_SAMPLE sample_name)
             set(_file_namespaces FILE_NAMESPACES)
         endif()
         mythril_reflect_shaders(${sample_name} ${_file_namespaces} SOURCES ${_sample_SHADERS} UNTYPED_SOURCES ${_sample_UNTYPED_SHADERS} MODULES ${_sample_MODULES} SEARCH_PATHS ${_search_paths}
-                MATRIX_LAYOUT COLUMN TYPES_HEADER shader_types.h TYPES_NAMESPACE mythril::GPU SPIRV_DIR "${_spirv_dir}")
+                MATRIX_LAYOUT COLUMN NAMESPACE shaders TYPES_HEADER shader_types.h TYPES_NAMESPACE mythril::GPU SPIRV_DIR "${_spirv_dir}")
     endif()
 endmacro()
 

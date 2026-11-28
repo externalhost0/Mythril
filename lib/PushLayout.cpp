@@ -441,7 +441,7 @@ namespace mythril {
                 if (type.scalar == S::Float32)
                     base = fmt::format("::{}::{}{}x{}", options.typesNamespace, Scalar(type.scalar).slang, type.rows, type.columns);
                 break;
-            case Kind::Struct: base = options.fileNamespaces && !type.scope.empty() ? fmt::format("::{}::{}::{}", options.ns, type.scope, type.name) : type.name; break;
+            case Kind::Struct: base = options.fileNamespaces && !type.scope.empty() ? fmt::format("::{}::{}", QualifiedName(options.ns, type.scope), type.name) : type.name; break;
             case Kind::SampledTexture: base = "::mythril::SampledTextureSlot"; break;
             case Kind::StorageTexture: base = "::mythril::StorageTextureSlot"; break;
             case Kind::Sampler: base = "::mythril::SamplerSlot"; break;
@@ -493,8 +493,8 @@ namespace mythril {
             out += fmt::format("#include \"{}\"\n", include);
         if (types.structs.empty())
             return out;
-        const std::string ns = options.fileNamespaces && !types.structs.front().scope.empty() ? fmt::format("{}::{}", options.ns, types.structs.front().scope) : options.ns;
-        out += fmt::format("\nnamespace {} {{\n", ns);
+        const std::string ns = options.fileNamespaces ? QualifiedName(options.ns, types.structs.front().scope) : options.ns;
+        out += ns.empty() ? "\n" : fmt::format("\nnamespace {} {{\n", ns);
         out += EmitMatrixChecks(types, options);
         for (const ReflectedStruct& type: types.structs)
             out += fmt::format("\tstruct {};\n", type.name);
@@ -515,7 +515,7 @@ namespace mythril {
             }
             out += fmt::format("\tstatic_assert(sizeof({0}) == {1} && alignof({0}) == {2}, \"{0} is not {1} bytes aligned to {2} as in Slang, check the types header\");\n", type.name, type.stride, type.alignment);
         }
-        return out + fmt::format("}} // namespace {}\n", ns);
+        return ns.empty() ? out : out + fmt::format("}} // namespace {}\n", ns);
     }
 
     std::string EmitModuleData(const ModuleData& data, const HeaderOptions& options) {
@@ -526,7 +526,7 @@ namespace mythril {
             body += fmt::format("\tinline constexpr uint32_t kThreadGroupSize[3] = {{{}}};\n", fmt::join(data.threadGroupSize, ", "));
         for (const SlangCompiler::Constant& constant: data.constants)
             body += fmt::format("\tinline constexpr {} {} = {};\n", constant.isSigned ? "int32_t" : "uint32_t", constant.name, constant.value);
-        return body.empty() ? std::string() : fmt::format("\nnamespace {0}::{1} {{\n{2}}} // namespace {0}::{1}\n", options.ns, data.name, body);
+        return body.empty() ? std::string() : fmt::format("\nnamespace {0} {{\n{1}}} // namespace {0}\n", QualifiedName(options.ns, data.name), body);
     }
 
     // an unused push block is not in the SPIR-V

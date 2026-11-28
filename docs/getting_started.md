@@ -202,12 +202,14 @@ Shaders are written in [Slang](https://shader-slang.com/) and compiled to SPIR-V
 
 A struct declared in an imported module goes in `<module>.shadergen.h`, and each shader header that uses it includes that header. Add each such module to `MODULES`, so CMake knows about its header. If a module is missing from `MODULES`, the build fails with an error that names it.
 
-Two files that declare a struct with the same name are an error, because generated structs share one namespace. Add `FILE_NAMESPACES` to generate each file's structs in `shaders::<file stem>` instead, for example `shaders::Shared::Camera`. It applies to every file in the target. To run only the shader step without compiling C++, build the `<target>_shaders` target.
+Two files that declare a struct with the same name are an error, because generated structs share one scope, the global namespace or `NAMESPACE`. Add `FILE_NAMESPACES` to generate each file's structs in `<file stem>` instead, for example `Shared::Camera`. With `NAMESPACE shaders` it is `shaders::Shared::Camera`. It applies to every file in the target. To run only the shader step without compiling C++, build the `<target>_shaders` target.
 
 ```cmake
 mythril_reflect_shaders(my_app SOURCES shaders/PBR.slang SPIRV_DIR "$<TARGET_FILE_DIR:my_app>/shaders"
-        TYPES_HEADER shader_types.h TYPES_NAMESPACE my_app::gpu MATRIX_LAYOUT COLUMN)
+        TYPES_HEADER shader_types.h TYPES_NAMESPACE my_app::gpu NAMESPACE shaders MATRIX_LAYOUT COLUMN)
 ```
+
+The C++ examples in this guide use `NAMESPACE shaders`. If you do not set `NAMESPACE`, remove the `shaders::` prefix from them.
 
 The generated structs use C++ types for Slang's vectors and matrices (`float4`, `float4x4` and so on). These options tell the tool which types to use:
 
@@ -216,13 +218,13 @@ The generated structs use C++ types for Slang's vectors and matrices (`float4`, 
 | `TYPES_HEADER` | The header that the generated headers include for those types. `mythril/ShaderTypes.h` (DEFAULT) has plain structs with no math. |
 | `TYPES_NAMESPACE` | The namespace that holds the types, `mythril::shader` (DEFAULT). |
 | `MATRIX_LAYOUT` | `ROW` (DEFAULT) or `COLUMN`, the matrix layout of the Slang session. Set `COLUMN` for glm, so a `glm::mat4` goes into a `float4x4` field unchanged. |
-| `NAMESPACE` | The namespace of the generated code, `shaders` (DEFAULT). |
+| `NAMESPACE` | The namespace of the generated code. There is none by DEFAULT, so the structs are global. Set one if the struct names, such as `Vertex`, or the shader names can clash with your own code. |
 
 To use glm, write a header with aliases such as `using float4x4 = glm::mat4;` in your namespace, as `samples/shader_types.h` does. The pass example [below](#passes) needs these options, because it puts a `glm::mat4` in `.mvp`.
 
 A pointer field (`T*` in Slang) is a `mythril::DevicePtr<T>` in C++. `CTX::gpuAddress()` returns a `mythril::DeviceAddress`, which converts to any `DevicePtr<T>` and to `AccelerationStructureSlot`, so you can write `.vertices = ctx->gpuAddress(vertexBuffer)` without the pointee type.
 
-The header also holds values from the shader, in namespace `shaders::<shader>`. Use them so the C++ and Slang code cannot disagree:
+The header also holds values from the shader, in namespace `<shader>`, inside `NAMESPACE` if you set one. Use them so the C++ and Slang code cannot disagree:
 - `kSpirvFile`: the `.spv` file name.
 - `kThreadGroupSize`: the `[numthreads]` of a compute shader, as `uint32_t[3]`.
 - Each module scope `static const int` or `static const uint`, with its Slang name. A value that Slang computes from other constants is written as the result.
@@ -418,7 +420,7 @@ Every pass is two callbacks and an optional `Data` struct:
 - **setup** runs immediately inside `add*Pass`. It declares what the pass reads and writes through the builder, and fills `Data` with anything execute needs.
 - **execute** runs later when the graph records. It must not capture anything and takes `(const Data&, XxxCmd&)`, everything it needs goes through `Data`.
 
-The example draws with sample_02's `BasicRed.slang`, so `shaders::PushConstant` and `shaders::Vertex` come from the generated `BasicRed.shadergen.h`. sample_02 uses the glm options from [Shaders](#shaders).
+The example draws with sample_02's `BasicRed.slang`, so `shaders::PushConstant` and `shaders::Vertex` come from the generated `BasicRed.shadergen.h`. sample_02 uses the glm options and `NAMESPACE shaders` from [Shaders](#shaders).
 
 ```cpp
 struct MainPass {
