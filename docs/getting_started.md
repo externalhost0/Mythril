@@ -105,10 +105,11 @@ mythril::Buffer uniformBuffer = ctx->createBuffer({
 ```
 
 **Good to Knows**:
+- If only render graph passes use the buffer, create it with `graph.createBuffer()` instead, so you don't need to import it. See [Resources](#resources).
 - `initialData` performs a one-time upload at creation. 
 - Though `StorageType::HostVisible` is the default storage setting (for working out of the box reasons), it is reccomend to use `StorageType::Device` since you likely don't need CPU accessible data.
 - `Buffer::gpuAddress()` is only valid on storage buffers with `StorageType::Device`.
-- To read data back to CPU use `CTX::download()`.
+- To read data back to CPU use `CTX::download()`. The buffer must be `StorageType::HostVisible`, otherwise it asserts.
 - You can update buffers via `CTX::upload()` which has no size limit *(reccomended for one-time uploads)*. For per-frame updates use `TransferBuilder::update()` or `TransferBuilder::upload()` instead, [read more](#add-transfer-pass). `ComputeCmd::cmdUpdateBufferEXT()` also exists inside compute passes, but only takes a single trivially copyable struct of at most 64kb.
 ---
 
@@ -159,7 +160,7 @@ TextureHandle viewHandle = texture.handle(viewKey);
 **Good to Knows**:
 - `generateMipmaps = true` requires `initialData != nullptr`. If no initial data is provided, mipmaps will not be generated.
 - Swapchain images are not user-owned, never call `CTX::destroy()` on a handle retrieved from the swapchain.
-- Cubemaps must set `type = TextureType::Type_Cube` **and** `numLayers = 6`. Missing either will produce incorrect results.
+- Cubemaps set `type = TextureType::Type_Cube`. `numLayers` counts cubes, not faces, so the default of 1 gives one cube with 6 faces and more than 1 makes a cube array.
 - MSAA textures (`samples > X1`) used as attachments typically need a resolve step before sampling.
 - Sampled-only textures are already shared across every queue family in use. Attachments and storage images stay exclusive so they keep compression, and the graph transfers their ownership between queues for you. `concurrent = true` makes them shared too, with no ownership transfer. (this can cost compression on AMD hardware)
 - Graph textures infer `StorageType::Memoryless` for attachments that never leave one rendering scope. Only textures you create yourself with `CTX::createTexture` need it set by hand, usually for MSAA targets.
@@ -222,7 +223,7 @@ The generated structs use C++ types for Slang's vectors and matrices (`float4`, 
 
 To use glm, write a header with aliases such as `using float4x4 = glm::mat4;` in your namespace, as `samples/shader_types.h` does. The pass example [below](#passes) needs these options, because it puts a `glm::mat4` in `.mvp`.
 
-A pointer field (`T*` in Slang) is a `mythril::DevicePtr<T>` in C++. `CTX::gpuAddress()` returns a `mythril::DeviceAddress`, which converts to any `DevicePtr<T>` and to `AccelerationStructureSlot`, so you can write `.vertices = ctx->gpuAddress(vertexBuffer)` without the pointee type.
+A pointer field (`T*` in Slang) is a `mythril::DevicePtr<T>` in C++. `CTX::gpuAddress()` returns a `mythril::DeviceAddress`, which converts to any `DevicePtr<T>` and to `AccelerationStructureSlot`, so you can write `.vertices = ctx->gpuAddress(vertexBuffer)` without the pointee type. Inside a render graph pass, `b.gpuAddress(rgVertices)` returns the same type.
 
 The header also holds values from the shader, in namespace `<shader>`, inside `NAMESPACE` if you set one. Use them so the C++ and Slang code cannot disagree:
 - `kSpirvFile`: the `.spv` file name.
@@ -384,10 +385,18 @@ We use the words framegraph and rendergraph interchangably in the docs.
 
 Create one `RenderGraph` and tell it which resources it works with, once, outside your frame loop. Passes name resources by `GraphTexture` and `GraphBuffer` ids, not by `Texture` and `Buffer` objects. These ids survive `reset()`.
 
-- `graph.createTexture(spec)` makes a texture the graph owns. You only give it what the graph can't infer (size, format, samples, mips, layers), usage and storage come from the passes that use it. `size` is either fixed `Dimensions` or a `RelativeSize`, which follows the swapchain by default or an extent from `graph.createExtent()` that you resize with `graph.setExtent()`.
+Most resources are only used by passes, so let the graph create and own them:
+- `graph.createTexture(spec)` makes a texture whose contents only live for one frame, like render targets. You only give it what the graph can't infer (size, format, samples, mips, layers), usage and storage come from the passes that use it. `size` is either fixed `Dimensions` or a `RelativeSize`, which follows the swapchain by default or an extent from `graph.createExtent()` that you resize with `graph.setExtent()`. The first pass of each frame sees undefined contents, and the graph may reuse the memory.
+- `graph.createPersistentTexture(*ctx, spec)` makes a texture that keeps its contents across frames, for example a shadow map you only re-render when its light moves, or last frame's luminance. It is created immediately with a fixed `dimension` and optional `initialData`, and its usage covers every access its format supports.
+- `graph.createBuffer(*ctx, spec)` makes a device local buffer that keeps its contents across frames. It is created immediately, `size` and `initialData` work like `CTX::createBuffer()` (a `size` of 0 takes the size of `initialData`), and it can be used as a storage, index or indirect buffer.
+
+For resources something outside the graph creates or owns (a mesh loader, acceleration structure inputs, a buffer you read back on the CPU, a resource shared by more than one graph), import them instead:
 - `graph.importTexture(texture)` hands the graph a texture you created and keep alive. Importing the same texture twice returns the same id.
-- `graph.importBuffer(buffer)` does the same for buffers. Every buffer a pass touches must be imported, so the graph can place its barriers.
+- `graph.importBuffer(buffer)` does the same for buffers. Every buffer a pass touches must be created by the graph or imported, so the graph can place its barriers.
+
+The rest:
 - `graph.backBuffer()` is the swapchain image, returns whichever one is current when the graph records.
+- `graph.exportBuffer(buffer)` and `graph.exportTexture(texture)` return the real handle for code outside the graph, the graph still owns it. `exportTexture` only works on persistent and imported textures, since a `createTexture` texture can change at every compile. Inside a pass, use `b.gpuAddress()` and `cmd.texture()` instead.
 
 ```cpp
 mythril::RenderGraph graph;
@@ -396,7 +405,20 @@ const mythril::GraphTexture rgColor = graph.createTexture({
     .format = VK_FORMAT_R8G8B8A8_UNORM,
     .debugName = "Color Texture"
 });
-const mythril::GraphBuffer rgVertices = graph.importBuffer(vertexBuffer);
+const mythril::GraphTexture rgShadow = graph.createPersistentTexture(*ctx, {
+    .dimension = {512, 512, 1},
+    .type = mythril::TextureType::Type_Cube,
+    .format = VK_FORMAT_D32_SFLOAT,
+    .debugName = "Point Shadow"
+});
+const mythril::GraphBuffer rgVertices = graph.createBuffer(*ctx, {
+    .initialData = vertices,
+    .debugName = "Vertex Buffer"
+});
+const mythril::GraphBuffer rgIndices = graph.createBuffer(*ctx, {
+    .initialData = indices,
+    .debugName = "Index Buffer"
+});
 ```
 
 ## The Frame Loop
@@ -425,7 +447,7 @@ The example draws with sample_02's `BasicRed.slang`, so `shaders::PushConstant` 
 ```cpp
 struct MainPass {
     mythril::GraphicsPipelineHandle pipeline;
-    mythril::BufferHandle indexBuffer;
+    mythril::GraphBuffer indexBuffer;
     uint32_t indexCount = 0;
     glm::mat4 mvp{};
     mythril::DeviceAddress vertices;
@@ -442,10 +464,10 @@ graph.addGraphicsPass<MainPass>("main", [&](mythril::GraphicsPassBuilder& b, Mai
     b.dependency(rgIndices, mythril::BufferAccess::IndexRead);
 
     d.pipeline = pipeline.handle();
-    d.indexBuffer = indexBuffer.handle();
+    d.indexBuffer = rgIndices;
     d.indexCount = indexCount;
     d.mvp = projection * view * model;
-    d.vertices = ctx->gpuAddress(vertexBuffer);
+    d.vertices = b.gpuAddress(rgVertices);
 }, [](const MainPass& d, mythril::GraphicsCmd& cmd) {
     cmd.cmdBindGraphicsPipeline(d.pipeline);
     const shaders::PushConstant push = {
@@ -457,6 +479,8 @@ graph.addGraphicsPass<MainPass>("main", [&](mythril::GraphicsPassBuilder& b, Mai
     cmd.cmdDrawIndexed(d.indexCount);
 });
 ```
+
+`b.gpuAddress(buffer)` gives the device address of a graph buffer, and asserts that the pass declared the buffer with `dependency` first. Execute can bind a `GraphBuffer` directly with `cmdBindIndexBuffer` and the indirect draws and dispatches.
 
 If a pass needs no data, use `mythril::NoPassData` for both callbacks.
 
