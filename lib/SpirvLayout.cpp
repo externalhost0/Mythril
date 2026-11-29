@@ -53,6 +53,10 @@ namespace mythril {
                 case SpvOpMemberDecorate:
                     if (count >= 5 && w[3] == SpvDecorationOffset)
                         memberOffsets[(uint64_t{ w[1] } << 32) | w[2]] = w[4];
+                    else if (count >= 5 && w[3] == SpvDecorationMatrixStride)
+                        memberMatrixStrides[(uint64_t{ w[1] } << 32) | w[2]] = w[4];
+                    else if (count >= 4 && (w[3] == SpvDecorationRowMajor || w[3] == SpvDecorationColMajor))
+                        memberRowMajor[(uint64_t{ w[1] } << 32) | w[2]] = w[3] == SpvDecorationRowMajor;
                     break;
                 case SpvOpTypeBool:
                 case SpvOpTypeInt:
@@ -101,6 +105,14 @@ namespace mythril {
     std::optional<uint32_t> SpirvLayout::offset(const uint32_t structId, const uint32_t member) const {
         const auto it = memberOffsets.find((uint64_t{ structId } << 32) | member);
         return it == memberOffsets.end() ? std::nullopt : std::optional(it->second);
+    }
+    std::optional<uint32_t> SpirvLayout::matrixStride(const uint32_t structId, const uint32_t member) const {
+        const auto it = memberMatrixStrides.find((uint64_t{ structId } << 32) | member);
+        return it == memberMatrixStrides.end() ? std::nullopt : std::optional(it->second);
+    }
+    std::optional<bool> SpirvLayout::spirvRowMajor(const uint32_t structId, const uint32_t member) const {
+        const auto it = memberRowMajor.find((uint64_t{ structId } << 32) | member);
+        return it == memberRowMajor.end() ? std::nullopt : std::optional(it->second);
     }
     std::optional<uint32_t> SpirvLayout::stride(const uint32_t id) const {
         const auto it = arrayStrides.find(id);
@@ -196,8 +208,12 @@ namespace mythril {
                     return fmt::format("^{}", it - structs.begin());
                 structs.push_back(id);
                 std::string text = "{";
-                for (uint32_t m = 0; m < t.args.size(); ++m)
-                    text += fmt::format("{}@{}:{};", layout.memberName(id, m), layout.offset(id, m).value_or(0), DescribeSpirvType(layout, t.args[m], structs));
+                for (uint32_t m = 0; m < t.args.size(); ++m) {
+                    // a native matrix keeps its storage order in member decorations, a wrapped one in the struct name
+                    const std::optional<bool> rowMajor = layout.spirvRowMajor(id, m);
+                    const std::string order = rowMajor ? fmt::format("{}{}:", *rowMajor ? "spirvrow" : "spirvcol", layout.matrixStride(id, m).value_or(0)) : std::string();
+                    text += fmt::format("{}@{}:{}{};", layout.memberName(id, m), layout.offset(id, m).value_or(0), order, DescribeSpirvType(layout, t.args[m], structs));
+                }
                 structs.pop_back();
                 // Slang lowers a matrix to a struct of vectors and only the struct name says if it is column-major
                 if (layout.isMatrixStorage(id))
@@ -257,12 +273,20 @@ namespace mythril {
                         field.columns = static_cast<uint8_t>(arg(1));
                         components(field, arg(0));
                         return;
-                    case SpvOpTypeMatrix:
+                    case SpvOpTypeMatrix: {
                         field.kind = Kind::Matrix;
-                        field.columns = static_cast<uint8_t>(arg(1));
-                        field.rows = static_cast<uint8_t>(_layout.arg(arg(0), 1));
+                        // Vulkan inverts the decoration, a column-major Slang matrix is RowMajor in the SPIR-V, and the runs are what sits contiguously in memory
+                        const bool spirvRowMajor = _layout.spirvRowMajor(_memberStruct, _member).value_or(false);
+                        const auto count = static_cast<uint8_t>(arg(1));
+                        const auto length = static_cast<uint8_t>(_layout.arg(arg(0), 1));
+                        const uint8_t runs = spirvRowMajor ? length : count;
+                        const uint8_t runLength = spirvRowMajor ? count : length;
+                        field.rowMajor = !spirvRowMajor;
+                        field.rows = field.rowMajor ? runs : runLength;
+                        field.columns = field.rowMajor ? runLength : runs;
                         components(field, _layout.arg(arg(0), 0));
                         return;
+                    }
                     case SpvOpTypeArray:
                     case SpvOpTypeRuntimeArray:
                         field.kind = Kind::Array;
@@ -302,8 +326,11 @@ namespace mythril {
                 }
                 field.kind = Kind::Struct;
                 field.typeName = StructName(name);
-                for (uint32_t m = 0; m < t.args.size(); ++m)
+                for (uint32_t m = 0; m < t.args.size(); ++m) {
+                    _memberStruct = id;
+                    _member = m;
                     field.fields.push_back(build(t.args[m], std::string(_layout.memberName(id, m)), field.offset + _layout.offset(id, m).value_or(0)));
+                }
             }
             uint32_t pointee(const uint32_t id) {
                 if (const auto it = _pointeeIndex.find(id); it != _pointeeIndex.end())
@@ -319,6 +346,8 @@ namespace mythril {
             const SpirvLayout& _layout;
             std::vector<PushField>& _pointees;
             std::unordered_map<uint32_t, uint32_t> _pointeeIndex;
+            uint32_t _memberStruct = 0;
+            uint32_t _member = 0;
         };
     } // namespace
 

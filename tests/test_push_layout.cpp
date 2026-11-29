@@ -241,6 +241,7 @@ TEST_CASE("rejected push layouts report exactly their named errors") {
                 "'S::b' is at byte 4 in reflection but 1 in the SPIR-V",
                 "'S::c' is at byte 8 in reflection but 4 in the SPIR-V",
                 "'Push::y' points to elements 16 bytes apart in reflection but 24 in the SPIR-V",
+                "'Y::g' is at byte 12 in reflection but 16 in the SPIR-V",
             } },
         { "names.slang",
             {

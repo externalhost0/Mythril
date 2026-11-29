@@ -76,9 +76,9 @@ namespace shaders {
 		uint32_t mode;
 		float last;
 
-		static constexpr uint64_t kLayoutHash = 0xee18ab2b8fe89421ull;
+		static constexpr uint64_t kLayoutHash = 0xd7bfc2f8552fe1d6ull;
 #ifdef DEBUG
-		static constexpr const char* kLayout = "{target@0:*272:{d@0:f64;h@8:f16;i16@10:i16;flags@12:u32;arr3@16:{data@0:f32x3[3/12];};inners@52:{data@0:{v@0:f32x3;s@12:f32;}[2/16];};m34@84:row{data@0:f32x4[3/16];};m43@132:row{data@0:f32x3[4/12];};rm34@180:row{data@0:f32x4[3/16];};m33@228:row{data@0:f32x3[3/12];};big@264:u64;};list@8:*16:{next@0:*16:^1;value@8:f32;pad0@12:u32;};matrices@16:*64:row{data@0:f32x4[4/16];};pm34@24:row{data@0:f32x4[3/16];};inner@72:{v@0:f32x3;s@12:f32;};tex@88:u32x2;img@96:u32x2;smp@104:u32x2;texArr@112:{data@0:u32x2[3/8];};mode@136:u32;last@140:f32;}";
+		static constexpr const char* kLayout = "{target@0:*272:{d@0:f64;h@8:f16;i16@10:i16;flags@12:u32;arr3@16:{data@0:f32x3[3/12];};inners@52:{data@0:{v@0:f32x3;s@12:f32;}[2/16];};m34@84:row{data@0:f32x4[3/16];};m43@132:row{data@0:f32x3[4/12];};rm34@180:row{data@0:f32x4[3/16];};m33@228:row{data@0:f32x3[3/12];};big@264:u64;};list@8:*16:{next@0:*16:^1;value@8:f32;pad0@12:u32;};matrices@16:*64:row{data@0:f32x4[4/16];};pm34@24:spirvcol16:f32x4m3;inner@72:{v@0:f32x3;s@12:f32;};tex@88:u32x2;img@96:u32x2;smp@104:u32x2;texArr@112:{data@0:u32x2[3/8];};mode@136:u32;last@140:f32;}";
 #endif
 	};
 	static_assert(offsetof(Push, target) == 0, "Push::target is not at Slang offset 0, check the types header");

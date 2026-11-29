@@ -27,7 +27,7 @@ struct Push {
     float last;
 };
 [vk::push_constant] Push push;
-[shader("compute")][numthreads(1,1,1)]
+[shader("compute")][numthreads(2,2,1)]
 void cs_main() {
     Target t = push.target[0];
     t.d += 1; t.h += half(1); t.i16 += 1; t.flags += push.mode; t.big += 1;

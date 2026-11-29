@@ -47,6 +47,9 @@ namespace mythril {
         const Type& type(uint32_t id) const;
         uint32_t arg(uint32_t id, size_t i) const;
         std::optional<uint32_t> offset(uint32_t structId, uint32_t member) const;
+        std::optional<uint32_t> matrixStride(uint32_t structId, uint32_t member) const;
+        // the SPIR-V RowMajor decoration, which Vulkan defines inverted from the Slang source order
+        std::optional<bool> spirvRowMajor(uint32_t structId, uint32_t member) const;
         std::optional<uint32_t> stride(uint32_t id) const;
         std::optional<uint32_t> constant(uint32_t id) const;
         std::string_view memberName(uint32_t structId, uint32_t member) const;
@@ -69,6 +72,8 @@ namespace mythril {
         std::unordered_map<uint32_t, std::string> names;
         std::unordered_map<uint64_t, std::string> memberNames;
         std::unordered_map<uint64_t, uint32_t> memberOffsets;
+        std::unordered_map<uint64_t, uint32_t> memberMatrixStrides;
+        std::unordered_map<uint64_t, bool> memberRowMajor;
         std::unordered_map<uint32_t, uint32_t> arrayStrides;
         std::unordered_map<uint32_t, uint32_t> constants;
         std::vector<Variable> pushVariables;

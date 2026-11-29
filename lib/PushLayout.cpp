@@ -280,7 +280,13 @@ namespace mythril {
             slang::TypeReflection* type = layout->findTypeByName(name.c_str());
             if (!type || type->getKind() != slang::TypeReflection::Kind::Struct)
                 continue;
-            slang::TypeLayoutReflection* typeLayout = layout->getTypeLayout(type);
+            // the default rules round structs up like std140, the element of a pointer gets the same scalar layout a push block or buffer reference does
+            slang::TypeReflection* pointer = layout->findTypeByName(fmt::format("Ptr<{}>", name).c_str());
+            slang::TypeLayoutReflection* typeLayout = pointer ? layout->getTypeLayout(pointer) : nullptr;
+            if (typeLayout && typeLayout->getKind() == slang::TypeReflection::Kind::Pointer)
+                typeLayout = typeLayout->getElementTypeLayout();
+            else
+                typeLayout = layout->getTypeLayout(type);
             if (!typeLayout || typeLayout->getKind() != slang::TypeReflection::Kind::Struct)
                 continue;
             // walk into scratch state so a struct that cannot be generated leaves no half-added nested structs behind
@@ -321,6 +327,8 @@ namespace mythril {
                     const std::optional<uint32_t> offset = _spirv.offset(id, i);
                     if (offset != field.offset)
                         fail(where, "is at byte {} in reflection but {} in the SPIR-V", field.offset, offset ? fmt::format("{}", *offset) : "nowhere");
+                    _structId = id;
+                    _member = i;
                     compareField(where, field.type, spirvType.args[i]);
                 }
             }
@@ -354,6 +362,19 @@ namespace mythril {
                     id = pointer.args[1];
                 }
                 compareValue(where, type, id);
+            }
+
+            // a std430 or scalar block keeps the matrix as OpTypeMatrix, the member decorations say how its columns are stored
+            void compareNativeMatrix(const std::string& where, const ReflectedType& type, const uint32_t id, const uint32_t vectors, const uint32_t components) {
+                const std::optional<bool> rowMajor = _spirv.spirvRowMajor(_structId, _member);
+                const std::optional<uint32_t> stride = _spirv.matrixStride(_structId, _member);
+                const uint32_t count = _spirv.arg(id, 1);
+                const uint32_t length = _spirv.arg(_spirv.arg(id, 0), 1);
+                // Vulkan row-major puts each of the length-component slots in memory as one run, so the runs and their length swap
+                const uint32_t runs = rowMajor.value_or(false) ? length : count;
+                const uint32_t runLength = rowMajor.value_or(false) ? count : length;
+                if (!rowMajor || !isVector(_spirv.arg(id, 0), type.scalar, length) || runs != vectors || runLength != components || stride != components * Scalar(type.scalar).bits / 8)
+                    fail(where, "is not {} tightly packed vectors of {} in the SPIR-V", vectors, components);
             }
 
             uint32_t elementStride(const ReflectedType& type) const {
@@ -394,6 +415,10 @@ namespace mythril {
                     case Kind::Matrix: {
                         const uint32_t vectors = type.rowMajor ? type.rows : type.columns;
                         const uint32_t components = type.rowMajor ? type.columns : type.rows;
+                        if (_spirv.type(id).op == SpvOpTypeMatrix) {
+                            compareNativeMatrix(where, type, id, vectors, components);
+                            break;
+                        }
                         const uint32_t array = _spirv.unwrapArray(id);
                         const SpirvLayout::Type& t = _spirv.type(array);
                         const bool arrayOfVectors = t.op == SpvOpTypeArray && t.args.size() == 2 && _spirv.constant(t.args[1]) == vectors && isVector(t.args[0], type.scalar, components) && _spirv.stride(array) == components * Scalar(type.scalar).bits / 8;
@@ -420,6 +445,8 @@ namespace mythril {
             const ReflectedTypes& _types;
             const SpirvLayout& _spirv;
             std::vector<std::string>& _errors;
+            uint32_t _structId = 0;
+            uint32_t _member = 0;
             std::unordered_set<uint32_t> _compared;
         };
     } // namespace

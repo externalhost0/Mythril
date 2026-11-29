@@ -56,6 +56,7 @@ export T getDescriptorFromHandle<T : IOpaqueDescriptor>(DescriptorHandle<T> hand
             option(slang::CompilerOptionName::DebugInformation, options.debug ? SLANG_DEBUG_INFO_LEVEL_MAXIMAL : SLANG_DEBUG_INFO_LEVEL_NONE),
             // forces scalar layout which is awesome, means we can have a header file that is shared by c++ and slang
             option(slang::CompilerOptionName::ForceCLayout, true),
+            option(slang::CompilerOptionName::GLSLForceScalarLayout, true),
         };
 
         // path::c_str() is wchar_t on Windows, slang wants char
