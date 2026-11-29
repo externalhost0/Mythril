@@ -299,48 +299,38 @@ int main() {
             .debugName = "Geometry Pipeline",
         });
 
-        mythril::Buffer cubeVertexBuffer = ctx->createBuffer({
-            .size = sizeof(shaders::Vertex) * cubeVertices.size(),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
+        mythril::RenderGraph graph;
+        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer(*ctx, {
             .initialData = cubeVertices,
             .debugName = "Cube Vertex Buffer",
         });
-        mythril::Buffer cubeIndexBuffer = ctx->createBuffer({
-            .size = sizeof(uint32_t) * cubeIndices.size(),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Index,
-            .storage = mythril::StorageType::Device,
+        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer(*ctx, {
             .initialData = cubeIndices,
             .debugName = "Cube Index Buffer",
         });
-        mythril::Buffer perFrameDataBuffer = ctx->createBuffer({
+        const mythril::GraphBuffer rgPerFrameData = graph.createBuffer(*ctx, {
             .size = sizeof(shaders::GlobalData),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "PerFrameData Storage Buffer",
         });
-        mythril::Buffer perMaterialDataBuffer = ctx->createBuffer({
+        const mythril::GraphBuffer rgPerMaterialData = graph.createBuffer(*ctx, {
             .size = sizeof(shaders::MaterialData),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "PerMaterialData Storage Buffer",
         });
         constexpr unsigned int kNumObjects = 50;
-        mythril::Buffer objectDataBuf = ctx->createBuffer({
+        const mythril::GraphBuffer rgObjectData = graph.createBuffer(*ctx, {
             .size = sizeof(shaders::ObjectData) * kNumObjects,
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "Object Data SSBO",
         });
+        // frame data is uploaded from the host, so the object pointer inside it leaves the graph
+        const mythril::DeviceAddress objectsAddress = ctx->gpuAddress(graph.exportBuffer(rgObjectData));
 
         auto startTime = std::chrono::high_resolution_clock::now();
         shaders::ObjectData objects[kNumObjects];
         shaders::MaterialData matData{};
         shaders::GlobalData frameData{
-            .objects = ctx->gpuAddress(objectDataBuf),
+            .objects = objectsAddress,
         };
 
-        mythril::RenderGraph graph;
         const mythril::GraphTexture rgColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
             .format = VK_FORMAT_R8G8B8A8_UNORM,
@@ -351,15 +341,10 @@ int main() {
             .format = VK_FORMAT_D32_SFLOAT_S8_UINT,
             .debugName = "Depth Texture",
         });
-        const mythril::GraphBuffer rgCubeVertices = graph.importBuffer(cubeVertexBuffer);
-        const mythril::GraphBuffer rgCubeIndices = graph.importBuffer(cubeIndexBuffer);
-        const mythril::GraphBuffer rgObjectData = graph.importBuffer(objectDataBuf);
-        const mythril::GraphBuffer rgPerFrameData = graph.importBuffer(perFrameDataBuffer);
-        const mythril::GraphBuffer rgPerMaterialData = graph.importBuffer(perMaterialDataBuffer);
 
         struct GeometryPass {
             mythril::GraphicsPipelineHandle pipeline;
-            mythril::BufferHandle indexBuffer;
+            mythril::GraphBuffer indexBuffer;
             uint32_t indexCount = 0;
             shaders::GeometryPushConstant push{};
         };
@@ -397,13 +382,13 @@ int main() {
                 glm::mat4 modelmatrix = glm::rotate(glm::mat4(1.0f), time, glm::vec3(0.0f, 1.0f, 0.0f));
                 modelmatrix = glm::rotate(modelmatrix, time * 0.5f, glm::vec3(1.0f, 0.0f, 0.0f));
                 d.pipeline = mainPipeline.handle();
-                d.indexBuffer = cubeIndexBuffer.handle();
+                d.indexBuffer = rgCubeIndices;
                 d.indexCount = static_cast<uint32_t>(cubeIndices.size());
                 d.push = {
                     .model = modelmatrix,
-                    .vertexBufferAddress = ctx->gpuAddress(cubeVertexBuffer),
-                    .perFrame = ctx->gpuAddress(perFrameDataBuffer),
-                    .perMaterial = ctx->gpuAddress(perMaterialDataBuffer),
+                    .vertexBufferAddress = b.gpuAddress(rgCubeVertices),
+                    .perFrame = b.gpuAddress(perFrameData),
+                    .perMaterial = b.gpuAddress(perMaterialData),
                 };
             },
                 [](const GeometryPass& d, mythril::GraphicsCmd& cmd) {
@@ -513,7 +498,7 @@ int main() {
             auto currentTime = std::chrono::high_resolution_clock::now();
             float time = std::chrono::duration<float>(currentTime - startTime).count();
             frameData = shaders::GlobalData{
-                .objects = ctx->gpuAddress(objectDataBuf),
+                .objects = objectsAddress,
                 .camera = cameraData,
                 .renderResolution = { currentWindowSize.width, currentWindowSize.height },
                 .time = time,

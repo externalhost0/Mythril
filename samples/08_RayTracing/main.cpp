@@ -171,15 +171,13 @@ int main() {
             .debugName = "Bounds Lines Pipeline",
         });
 
-        mythril::Buffer frameBuffer = ctx->createBuffer({
-            .size = sizeof(shaders::PerFrame),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
-            .debugName = "Frame Uniforms",
-        });
         const Scene scene = createScene(*ctx);
 
         mythril::RenderGraph graph;
+        const mythril::GraphBuffer rgFrameData = graph.createBuffer(*ctx, {
+            .size = sizeof(shaders::PerFrame),
+            .debugName = "Frame Uniforms",
+        });
         const mythril::GraphTexture rgTracedShadowOutput = graph.createTexture({
             .size = mythril::RelativeSize{},
             .format = VK_FORMAT_R8G8B8A8_UNORM,
@@ -190,7 +188,6 @@ int main() {
             .format = VK_FORMAT_R32_SFLOAT,
             .debugName = "Scene distance",
         });
-        const mythril::GraphBuffer rgFrameData = graph.importBuffer(frameBuffer);
         const SceneGraphResources rg = importScene(graph, scene);
 
         FlyCamera camera(sdlWindow, { 0.f, 1.5f, 12.f }, {});
@@ -304,7 +301,7 @@ int main() {
                     b.dependency(buffer, mythril::BufferAccess::ShaderRead);
                 d.pipeline = mainPipeline.handle();
                 d.output = traced;
-                d.frame = ctx->gpuAddress(frameBuffer);
+                d.frame = b.gpuAddress(frame);
                 d.geometries = ctx->gpuAddress(scene.geometries);
                 d.tlas = ctx->gpuAddress(scene.tlas);
                 if (showBounds)

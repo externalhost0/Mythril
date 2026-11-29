@@ -56,6 +56,7 @@ namespace mythril {
             _wrapper(&wrapper),
             _queue(queue) {}
         ResolvedTexture texture(GraphTexture texture) const;
+        BufferHandle buffer(GraphBuffer buffer) const;
         VkBuffer vkBuffer(GraphBuffer buffer) const;
         VkImage vkImage(GraphTexture texture) const;
 
@@ -70,7 +71,7 @@ namespace mythril {
         void cmdEndRenderingEXT();
 
         void cmdDispatchThreadGroup(const Dimensions& threadGroupCount);
-        void cmdDispatchIndirect(const Buffer& indirectBuffer, VkDeviceSize offset = 0);
+        void cmdDispatchIndirect(BufferHandle indirectBuffer, VkDeviceSize offset = 0);
 
         void cmdTraceRays(const Dimensions& queryDimension);
 
@@ -82,10 +83,10 @@ namespace mythril {
 
         void cmdDraw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
         void cmdDrawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t baseInstance);
-        void cmdDrawIndirect(const Buffer& indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride);
-        void cmdDrawIndexedIndirect(const Buffer& indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride);
-        void cmdDrawIndirectCount(const Buffer& indirectBuffer, VkDeviceSize offset, const Buffer& countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride);
-        void cmdDrawIndexedIndirectCount(const Buffer& indirectBuffer, VkDeviceSize offset, const Buffer& countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride);
+        void cmdDrawIndirect(BufferHandle indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride);
+        void cmdDrawIndexedIndirect(BufferHandle indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride);
+        void cmdDrawIndirectCount(BufferHandle indirectBuffer, VkDeviceSize offset, BufferHandle countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride);
+        void cmdDrawIndexedIndirectCount(BufferHandle indirectBuffer, VkDeviceSize offset, BufferHandle countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride);
 
         void cmdWriteTimestamp(QueryPoolHandle pool, uint32_t query);
         void cmdResetQueryPool(QueryPoolHandle pool, uint32_t first, uint32_t count);
@@ -213,16 +214,25 @@ namespace mythril {
 
         void cmdBindIndexBuffer(const Buffer& buffer) { _cmd.cmdBindIndexBuffer(buffer.handle()); }
         void cmdBindIndexBuffer(BufferHandle buffer) { _cmd.cmdBindIndexBuffer(buffer); }
+        void cmdBindIndexBuffer(GraphBuffer buffer) { _cmd.cmdBindIndexBuffer(_cmd.buffer(buffer)); }
 
         void cmdDraw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0) { _cmd.cmdDraw(vertexCount, instanceCount, firstVertex, firstInstance); }
         void cmdDrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1, uint32_t firstIndex = 0, int32_t vertexOffset = 0, uint32_t baseInstance = 0) { _cmd.cmdDrawIndexed(indexCount, instanceCount, firstIndex, vertexOffset, baseInstance); }
-        void cmdDrawIndirect(const Buffer& indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride = 0) { _cmd.cmdDrawIndirect(indirectBuffer, offset, drawCount, stride); }
-        void cmdDrawIndexedIndirect(const Buffer& indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride = 0) { _cmd.cmdDrawIndexedIndirect(indirectBuffer, offset, drawCount, stride); }
+        void cmdDrawIndirect(const Buffer& indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride = 0) { _cmd.cmdDrawIndirect(indirectBuffer.handle(), offset, drawCount, stride); }
+        void cmdDrawIndirect(GraphBuffer indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride = 0) { _cmd.cmdDrawIndirect(_cmd.buffer(indirectBuffer), offset, drawCount, stride); }
+        void cmdDrawIndexedIndirect(const Buffer& indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride = 0) { _cmd.cmdDrawIndexedIndirect(indirectBuffer.handle(), offset, drawCount, stride); }
+        void cmdDrawIndexedIndirect(GraphBuffer indirectBuffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride = 0) { _cmd.cmdDrawIndexedIndirect(_cmd.buffer(indirectBuffer), offset, drawCount, stride); }
         void cmdDrawIndirectCount(const Buffer& indirectBuffer, VkDeviceSize offset, const Buffer& countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride = 0) {
-            _cmd.cmdDrawIndirectCount(indirectBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
+            _cmd.cmdDrawIndirectCount(indirectBuffer.handle(), offset, countBuffer.handle(), countOffset, maxDrawCount, stride);
+        }
+        void cmdDrawIndirectCount(GraphBuffer indirectBuffer, VkDeviceSize offset, GraphBuffer countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride = 0) {
+            _cmd.cmdDrawIndirectCount(_cmd.buffer(indirectBuffer), offset, _cmd.buffer(countBuffer), countOffset, maxDrawCount, stride);
         }
         void cmdDrawIndexedIndirectCount(const Buffer& indirectBuffer, VkDeviceSize offset, const Buffer& countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride = 0) {
-            _cmd.cmdDrawIndexedIndirectCount(indirectBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
+            _cmd.cmdDrawIndexedIndirectCount(indirectBuffer.handle(), offset, countBuffer.handle(), countOffset, maxDrawCount, stride);
+        }
+        void cmdDrawIndexedIndirectCount(GraphBuffer indirectBuffer, VkDeviceSize offset, GraphBuffer countBuffer, VkDeviceSize countOffset, uint32_t maxDrawCount, uint32_t stride = 0) {
+            _cmd.cmdDrawIndexedIndirectCount(_cmd.buffer(indirectBuffer), offset, _cmd.buffer(countBuffer), countOffset, maxDrawCount, stride);
         }
 #ifdef MYTH_ENABLED_IMGUI
         void cmdDrawImGui() { _cmd.cmdDrawImGui(); }
@@ -239,7 +249,8 @@ namespace mythril {
         void cmdBindComputePipeline(ComputePipelineHandle handle) { _cmd.cmdBindComputePipeline(handle); }
 
         void cmdDispatchThreadGroup(const Dimensions& threadGroupCount) { _cmd.cmdDispatchThreadGroup(threadGroupCount); }
-        void cmdDispatchIndirect(const Buffer& indirectBuffer, VkDeviceSize offset = 0) { _cmd.cmdDispatchIndirect(indirectBuffer, offset); }
+        void cmdDispatchIndirect(const Buffer& indirectBuffer, VkDeviceSize offset = 0) { _cmd.cmdDispatchIndirect(indirectBuffer.handle(), offset); }
+        void cmdDispatchIndirect(GraphBuffer indirectBuffer, VkDeviceSize offset = 0) { _cmd.cmdDispatchIndirect(_cmd.buffer(indirectBuffer), offset); }
 
         void cmdResetQueryPool(QueryPoolHandle pool, uint32_t first, uint32_t count) { _cmd.cmdResetQueryPool(pool, first, count); }
 

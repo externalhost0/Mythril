@@ -7,6 +7,7 @@
 #include "Objects.h"
 #include "ObjectHandles.h"
 #include "RenderGraphDescriptions.h"
+#include "ShaderSlots.h"
 #include "SubmitHandle.h"
 
 #include <volk.h>
@@ -142,6 +143,8 @@ namespace mythril {
         GraphTexture dependency(const TextureDesc& texDesc, TextureAccess access);
         GraphBuffer dependency(GraphBuffer buffer, BufferAccess access);
         GraphAccelerationStructure dependency(GraphAccelerationStructure structure, AccelerationStructureAccess access);
+        // asserts this pass declared the buffer first
+        DeviceAddress gpuAddress(GraphBuffer buffer, size_t offset) const;
         // asserts the access is a read, a write needs a mutable array to take the new versions
         void readDependencies(std::span<const GraphTexture> textures, TextureAccess access);
         // the attachment texture becomes the version this pass writes
@@ -187,6 +190,9 @@ namespace mythril {
         GraphBuffer dependency(const GraphBuffer buffer, const BufferAccess access) {
             return base.dependency(buffer, access);
         }
+        DeviceAddress gpuAddress(const GraphBuffer buffer, const size_t offset = 0) const {
+            return base.gpuAddress(buffer, offset);
+        }
         GraphAccelerationStructure dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
             return base.dependency(structure, access);
         }
@@ -224,6 +230,9 @@ namespace mythril {
         }
         GraphBuffer dependency(const GraphBuffer buffer, const BufferAccess access) {
             return base.dependency(buffer, access);
+        }
+        DeviceAddress gpuAddress(const GraphBuffer buffer, const size_t offset = 0) const {
+            return base.gpuAddress(buffer, offset);
         }
         GraphAccelerationStructure dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
             return base.dependency(structure, access);
@@ -267,6 +276,9 @@ namespace mythril {
         }
         GraphBuffer dependency(const GraphBuffer buffer, const BufferAccess access) {
             return base.dependency(buffer, access);
+        }
+        DeviceAddress gpuAddress(const GraphBuffer buffer, const size_t offset = 0) const {
+            return base.gpuAddress(buffer, offset);
         }
         GraphAccelerationStructure dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
             return base.dependency(structure, access);
@@ -403,12 +415,20 @@ namespace mythril {
 
         // owned by the graph, created at compile with the usage its surviving passes need
         [[nodiscard]] GraphTexture createTexture(GraphTextureSpec spec);
+        // owned by the graph and created now, contents stay across frames, code outside the graph needs exportTexture
+        [[nodiscard]] GraphTexture createPersistentTexture(CTX& rCtx, const PersistentTextureSpec& spec);
+        // a persistent or imported texture, the graph keeps owning a persistent one
+        [[nodiscard]] TextureHandle exportTexture(GraphTexture texture) const;
         // non-owning, the caller keeps the texture alive for the graph's lifetime, importing the same texture twice returns the same id
         [[nodiscard]] GraphTexture importTexture(const Texture& texture);
         [[nodiscard]] GraphTexture importTexture(const Texture& texture, const ExternalAccess& external);
         // whichever swapchain image is current when the graph records
         [[nodiscard]] GraphTexture backBuffer();
-        // non-owning like importTexture, every buffer a pass touches goes through here
+        // owned by the graph and created now, contents stay across frames, code outside the graph needs exportBuffer
+        [[nodiscard]] GraphBuffer createBuffer(CTX& rCtx, const GraphBufferSpec& spec);
+        // the graph keeps owning the buffer, the handle is valid for the graph's lifetime
+        [[nodiscard]] BufferHandle exportBuffer(GraphBuffer buffer) const;
+        // non-owning, for a buffer something outside the graph creates or owns, importing it twice returns the same id
         [[nodiscard]] GraphBuffer importBuffer(const Buffer& buffer);
         [[nodiscard]] GraphBuffer importBuffer(const Buffer& buffer, const ExternalAccess& external);
         // non-owning like importBuffer, its storage and scratch buffers become graph buffers

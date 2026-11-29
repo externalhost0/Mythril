@@ -132,17 +132,12 @@ int main() {
             .debugName = "Main Pipeline",
         });
 
-        mythril::Buffer cubeVertexBuffer = ctx->createBuffer({
-            .size = sizeof(shaders::Vertex) * cubeVertices.size(),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
+        mythril::RenderGraph graph;
+        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer(*ctx, {
             .initialData = cubeVertices,
             .debugName = "Cube Vertex Buffer",
         });
-        mythril::Buffer cubeIndexBuffer = ctx->createBuffer({
-            .size = sizeof(uint32_t) * cubeIndices.size(),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Index,
-            .storage = mythril::StorageType::Device,
+        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer(*ctx, {
             .initialData = cubeIndices,
             .debugName = "Cube Index Buffer",
         });
@@ -150,7 +145,6 @@ int main() {
 
         auto startTime = std::chrono::high_resolution_clock::now();
 
-        mythril::RenderGraph graph;
         const mythril::GraphTexture rgColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
             .format = VK_FORMAT_R8G8B8A8_UNORM,
@@ -168,12 +162,10 @@ int main() {
             .samples = mythril::SampleCount::X4,
             .debugName = "Depth Texture",
         });
-        const mythril::GraphBuffer rgCubeVertices = graph.importBuffer(cubeVertexBuffer);
-        const mythril::GraphBuffer rgCubeIndices = graph.importBuffer(cubeIndexBuffer);
 
         struct MainPass {
             mythril::GraphicsPipelineHandle pipeline;
-            mythril::BufferHandle indexBuffer;
+            mythril::GraphBuffer indexBuffer;
             uint32_t indexCount = 0;
             glm::mat4 mvp{};
             mythril::DeviceAddress vertices;
@@ -211,10 +203,10 @@ int main() {
                 glm::mat4 model = glm::rotate(glm::mat4(1.0f), time, glm::vec3(0.0f, 1.0f, 0.0f));
                 model = glm::rotate(model, time * 0.5f, glm::vec3(1.0f, 0.0f, 0.0f));
                 d.pipeline = mainPipeline.handle();
-                d.indexBuffer = cubeIndexBuffer.handle();
+                d.indexBuffer = rgCubeIndices;
                 d.indexCount = static_cast<uint32_t>(cubeIndices.size());
                 d.mvp = calculateProjectionMatrix(camera) * calculateViewMatrix(camera) * model;
-                d.vertices = ctx->gpuAddress(cubeVertexBuffer);
+                d.vertices = b.gpuAddress(rgCubeVertices);
             },
                 [](const MainPass& d, mythril::GraphicsCmd& cmd) {
                     cmd.cmdBindGraphicsPipeline(d.pipeline);

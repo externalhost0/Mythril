@@ -150,6 +150,25 @@ namespace mythril {
         ComponentMapping components = {};
         std::string debugName = "Unnamed Graph Texture";
     };
+    // fixed size, device local, usable for every access its format supports
+    struct PersistentTextureSpec {
+        Dimensions dimension = {};
+        TextureType type = TextureType::Type_2D;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        SampleCount samples = SampleCount::X1;
+        uint32_t numMipLevels = 1;
+        uint32_t numLayers = 1;
+        ComponentMapping components = {};
+        HostBytes initialData = {};
+        std::string debugName = "Unnamed Persistent Graph Texture";
+    };
+    // device local, usable for every buffer access a pass can declare except acceleration structure inputs
+    struct GraphBufferSpec {
+        // 0 takes the size of initialData
+        size_t size = 0;
+        HostBytes initialData = {};
+        std::string debugName = "Unnamed Graph Buffer";
+    };
 
     // what CommandBuffer::texture returns, valid for the pass being recorded
     struct ResolvedTexture {

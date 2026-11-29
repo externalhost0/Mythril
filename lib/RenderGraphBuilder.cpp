@@ -81,6 +81,41 @@ namespace mythril {
         return GraphTexture{ static_cast<uint32_t>(_textures.size() - 1) };
     }
 
+    GraphTexture RenderGraph::createPersistentTexture(CTX& rCtx, const PersistentTextureSpec& spec) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(rCtx._vkPhysicalDevice, spec.format, &properties);
+        const VkFormatFeatureFlags features = properties.optimalTilingFeatures;
+        TextureUsageBits usage = {};
+        if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) && !vkutil::IsFormatDepthAndStencil(spec.format))
+            usage |= TextureUsageBits_Sampled;
+        if ((features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && spec.samples == SampleCount::X1)
+            usage |= TextureUsageBits_Storage;
+        if (features & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+            usage |= TextureUsageBits_Attachment;
+        Texture owned = rCtx.createTexture({
+            .dimension = spec.dimension,
+            .type = spec.type,
+            .format = spec.format,
+            .samples = spec.samples,
+            .usage = usage,
+            .storage = StorageType::Device,
+            .numMipLevels = spec.numMipLevels,
+            .numLayers = spec.numLayers,
+            .components = spec.components,
+            .initialData = spec.initialData,
+            .debugName = spec.debugName.c_str(),
+        });
+        const TextureHandle handle = owned.handle();
+        _textures.push_back({ ImportedTexture{ handle, spec.debugName, rCtx.view(handle).getNumMips(), std::move(owned) } });
+        return GraphTexture{ static_cast<uint32_t>(_textures.size() - 1) };
+    }
+
+    TextureHandle RenderGraph::exportTexture(const GraphTexture texture) const {
+        const auto* imported = std::get_if<ImportedTexture>(&ResourceOf(_textures, texture).source);
+        ASSERT_MSG(imported, "RenderGraph::exportTexture: '{}' is realized at each compile, read it inside a pass with cmd.texture.", nameOf(texture));
+        return imported ? imported->handle : TextureHandle{};
+    }
+
     GraphTexture RenderGraph::importTexture(const Texture& texture, const ExternalAccess& external) {
         const GraphTexture imported = importTexture(texture);
         _textures[IdOf(imported)].external = external;
@@ -98,8 +133,26 @@ namespace mythril {
             if (_buffers[i].handle == buffer.handle())
                 return GraphBuffer{ i };
         }
-        _buffers.push_back({ buffer.handle(), std::string(buffer.getContext()->view(buffer.handle()).getDebugName()) });
+        const AllocatedBuffer& live = buffer.getContext()->view(buffer.handle());
+        _buffers.push_back({ .handle = buffer.handle(), .debugName = std::string(live.getDebugName()), .address = live._vkDeviceAddress });
         return GraphBuffer{ static_cast<uint32_t>(_buffers.size() - 1) };
+    }
+
+    GraphBuffer RenderGraph::createBuffer(CTX& rCtx, const GraphBufferSpec& spec) {
+        Buffer owned = rCtx.createBuffer({
+            .size = spec.size,
+            .usage = BufferUsageBits_Index | BufferUsageBits_Storage | BufferUsageBits_Indirect,
+            .storage = StorageType::Device,
+            .initialData = spec.initialData,
+            .debugName = spec.debugName.c_str(),
+        });
+        const BufferHandle handle = owned.handle();
+        _buffers.push_back({ .handle = handle, .debugName = spec.debugName, .owned = std::move(owned), .address = rCtx.view(handle)._vkDeviceAddress });
+        return GraphBuffer{ static_cast<uint32_t>(_buffers.size() - 1) };
+    }
+
+    BufferHandle RenderGraph::exportBuffer(const GraphBuffer buffer) const {
+        return handleOf(buffer);
     }
 
     const std::vector<uint32_t>& RenderGraph::producersOf(const uint32_t id) const {
@@ -185,6 +238,13 @@ namespace mythril {
     GraphBuffer BasePassBuilder::declare(const GraphBuffer buffer, const BufferAccess access) {
         _passSource.bufferDependencyOperations.push_back({ buffer, _rGraph.handleOf(buffer), access });
         return isWrite(access) ? _rGraph.writeVersion(_passSource, buffer) : _rGraph.readVersion(_passSource, buffer);
+    }
+    DeviceAddress BasePassBuilder::gpuAddress(const GraphBuffer buffer, const size_t offset) const {
+        const BufferHandle handle = _rGraph.handleOf(buffer);
+        const GraphBufferResource& resource = _rGraph._buffers[GraphBufferAccess::index(buffer)];
+        ASSERT_PASS(std::ranges::find(_passSource.bufferDependencyOperations, handle, &BufferDependencyDesc::handle) != _passSource.bufferDependencyOperations.end(), _passSource, "takes the address of buffer '{}' without declaring it first.", resource.debugName);
+        ASSERT_PASS(resource.address, _passSource, "takes the address of buffer '{}', which has no device address.", resource.debugName);
+        return { resource.address + offset };
     }
     GraphBuffer BasePassBuilder::dependency(const GraphBuffer buffer, const BufferAccess access) {
         ASSERT_PASS(!IsStructureAccess(access), _passSource, "declares buffer '{}' with an acceleration structure access. Import the structure with importAccelerationStructure and declare that.", _rGraph._buffers[GraphBufferAccess::index(buffer)].debugName);

@@ -70,19 +70,6 @@ TEST_CASE("every push block and pointee field reaches the GPU where the generate
     pointee.u = values.take(0xcafef00d);
     pointee.inner = values.inner();
 
-    mythril::Buffer pointeeBuffer = ctx->createBuffer({
-        .usage = mythril::BufferUsageBits_Storage,
-        .initialData = pointee,
-        .debugName = "Round Trip Pointee",
-    });
-    mythril::Buffer outBuffer = ctx->createBuffer({
-        .size = values.expected.size() * sizeof(uint32_t),
-        .usage = mythril::BufferUsageBits_Storage,
-        .debugName = "Round Trip Out",
-    });
-    push.out = ctx->gpuAddress(outBuffer);
-    push.pointee = ctx->gpuAddress(pointeeBuffer);
-
     mythril::Shader shader = ctx->createShader({
         .path = std::filesystem::path(MYTH_TEST_SPIRV_DIR) / shaders::roundtrip::kSpirvFile,
         .debugName = "Round Trip Shader",
@@ -93,12 +80,23 @@ TEST_CASE("every push block and pointee field reaches the GPU where the generate
     });
 
     mythril::RenderGraph graph;
-    const mythril::GraphBuffer rgPointee = graph.importBuffer(pointeeBuffer);
+    const mythril::GraphBuffer rgPointee = graph.createBuffer(*ctx, {
+        .initialData = pointee,
+        .debugName = "Round Trip Pointee",
+    });
+    // host visible so the test reads it back, which makes it external to the graph
+    mythril::Buffer outBuffer = ctx->createBuffer({
+        .size = values.expected.size() * sizeof(uint32_t),
+        .usage = mythril::BufferUsageBits_Storage,
+        .debugName = "Round Trip Out",
+    });
     const mythril::GraphBuffer rgOut = graph.importBuffer(outBuffer);
     graph.addComputePass<RoundTripPass>("round trip", [&](mythril::ComputePassBuilder& b, RoundTripPass& d) {
         b.dependency(rgPointee, mythril::BufferAccess::ShaderRead);
         b.dependency(rgOut, mythril::BufferAccess::ShaderWrite);
         b.sideEffect();
+        push.out = b.gpuAddress(rgOut);
+        push.pointee = b.gpuAddress(rgPointee);
         d = { pipeline.handle(), push };
     },
         [](const RoundTripPass& d, mythril::ComputeCmd& cmd) {

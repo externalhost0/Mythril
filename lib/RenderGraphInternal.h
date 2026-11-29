@@ -143,6 +143,8 @@ namespace mythril {
         TextureHandle handle;
         std::string debugName;
         uint32_t numMips = 1;
+        // empty for an import
+        Texture owned;
     };
     struct SwapchainTexture {};
     struct GraphResource {
@@ -167,6 +169,9 @@ namespace mythril {
         std::string debugName;
         std::optional<ExternalAccess> external;
         std::optional<GraphStructureSlot> structure;
+        // empty for an import
+        Buffer owned;
+        VkDeviceAddress address = 0;
     };
     struct ExternalUse {
         static constexpr uint32_t kUnused = UINT32_MAX;

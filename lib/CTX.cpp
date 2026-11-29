@@ -1941,6 +1941,7 @@ namespace mythril {
             LOG_SYSTEM(LogType::Error, "Buffer request to download is out of range!");
             return;
         }
+        ASSERT_MSG(buffer->isMapped(), "CTX::download: buffer '{}' is not host visible, create it with StorageType::HostVisible to read it back.", buffer->getDebugName());
         if (buffer->isMapped())
             waitForGraphUse(*buffer);
         buffer->getBufferSubData(*this, offset, size, data);

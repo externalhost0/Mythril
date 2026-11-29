@@ -884,10 +884,9 @@ int main() {
             .debugName = "Red Graphics Pipeline",
         });
 
-        mythril::Buffer frameDataHandle = ctx->createBuffer({
+        mythril::RenderGraph graph;
+        const mythril::GraphBuffer rgFrameData = graph.createBuffer(*ctx, {
             .size = sizeof(shaders::GPUStructs::FrameData),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "frameData Buffer",
         });
 
@@ -909,21 +908,16 @@ int main() {
         });
 
         const uint16_t brightPixel = glm::packHalf1x16(0);
-        const mythril::TextureSpec lumtexspec0 = {
-            .dimension = { 1, 1 },
-            .format = VK_FORMAT_R16_SFLOAT,
-            .usage = mythril::TextureUsageBits::TextureUsageBits_Sampled | mythril::TextureUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
-            .components = red_swizzle,
-            .initialData = brightPixel,
-            .debugName = "Luminance Adaptation 0",
+        const auto createLuminance = [&](const char* name) {
+            return graph.createPersistentTexture(*ctx, {
+                .dimension = { 1, 1 },
+                .format = VK_FORMAT_R16_SFLOAT,
+                .components = red_swizzle,
+                .initialData = brightPixel,
+                .debugName = name,
+            });
         };
-        mythril::TextureSpec lumtexspec1 = lumtexspec0;
-        lumtexspec1.debugName = "Luminance Adaptation 1";
-        mythril::Texture adaptedLuminanceTextures[2] = {
-            ctx->createTexture(lumtexspec0),
-            ctx->createTexture(lumtexspec1)
-        };
+        const mythril::GraphTexture rgAdaptedLuminanceTextures[2] = { createLuminance("Luminance Adaptation 0"), createLuminance("Luminance Adaptation 1") };
 
         // load gltf asset
         AssetData sponzaData = loadGLTFAsset(kDataDir / "meshes/sponza/Sponza.gltf");
@@ -935,9 +929,9 @@ int main() {
 
         // create an indirect buffer to draw sponza in one call for shadow passes
         // alot of the data here we can throw away once we make our objects
-        mythril::Buffer opaqueSponzaVertexBuf;
-        mythril::Buffer opaqueSponzaIndexBuf;
-        mythril::Buffer opaqueSponzaIndirectBuf;
+        mythril::GraphBuffer rgOpaqueSponzaVertices;
+        mythril::GraphBuffer rgOpaqueSponzaIndices;
+        mythril::GraphBuffer rgOpaqueSponzaIndirect;
         uint32_t opaqueDrawCount;
         {
             const std::vector<MeshData>& sponzaOpaqueOnlyData = sponzaData.getOpaqueMeshData();
@@ -971,17 +965,11 @@ int main() {
             }
             opaqueDrawCount = indirect_mesh_data.size();
             // once we have contigous data we can put them in a buffer like we normally do
-            opaqueSponzaVertexBuf = ctx->createBuffer({
-                .size = allVertexData.size() * sizeof(shaders::GPUStructs::Vertex),
-                .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-                .storage = mythril::StorageType::Device,
+            rgOpaqueSponzaVertices = graph.createBuffer(*ctx, {
                 .initialData = allVertexData,
                 .debugName = "Sponza Opaque All Vertex Buf",
             });
-            opaqueSponzaIndexBuf = ctx->createBuffer({
-                .size = allIndexData.size() * sizeof(uint32_t),
-                .usage = mythril::BufferUsageBits::BufferUsageBits_Index,
-                .storage = mythril::StorageType::Device,
+            rgOpaqueSponzaIndices = graph.createBuffer(*ctx, {
                 .initialData = allIndexData,
                 .debugName = "Sponza Opaque All Index Buf",
             });
@@ -1000,10 +988,7 @@ int main() {
                 drawId++;
             }
             // make the indirect buffer object
-            opaqueSponzaIndirectBuf = ctx->createBuffer({
-                .size = sizeof(VkDrawIndexedIndirectCommand) * indirectCmds.size(),
-                .usage = mythril::BufferUsageBits::BufferUsageBits_Indirect,
-                .storage = mythril::StorageType::Device,
+            rgOpaqueSponzaIndirect = graph.createBuffer(*ctx, {
                 .initialData = indirectCmds,
                 .debugName = "Sponza Indirect Buf",
             });
@@ -1011,7 +996,6 @@ int main() {
 
         constexpr float kMODELSCALE = 0.05f;
         constexpr float kReverseZFarDepth = 0.f;
-        mythril::RenderGraph graph;
         GpuTimeline gpuTimeline{
             .pool = ctx->createQueryPool({
                 .count = GpuTimeline::kSlots * 2 * GpuTimeline::kMaxGroups,
@@ -1050,10 +1034,6 @@ int main() {
             .format = kOffscreenFormat,
             .debugName = "Final Color Target (Takes in OffscreenColor)",
         });
-        const mythril::GraphTexture rgAdaptedLuminanceTextures[2] = {
-            graph.importTexture(adaptedLuminanceTextures[0]),
-            graph.importTexture(adaptedLuminanceTextures[1]),
-        };
 
         shaders::GPUStructs::LightingData lightingData = {};
         lightingData.directionalLight.color = { 1.0f, 1.0f, 0.97f };
@@ -1076,19 +1056,15 @@ int main() {
 
 
         static constexpr uint32_t pointLightShadowResolution = 512;
-        mythril::Texture pointLightShadowTex[kNumPointLights];
+        // persistent because a light that did not move skips its shadow pass and keeps last frame's map
         mythril::GraphTexture rgPointLightShadowTex[kNumPointLights];
         for (int i = 0; i < kNumPointLights; i++) {
-            char debug_name[128];
-            snprintf(debug_name, sizeof(debug_name), "Point Light Shadow Tex %d", i);
-            pointLightShadowTex[i] = ctx->createTexture({
+            rgPointLightShadowTex[i] = graph.createPersistentTexture(*ctx, {
                 .dimension = { pointLightShadowResolution, pointLightShadowResolution, 1 },
                 .type = mythril::TextureType::Type_Cube,
                 .format = kShadowFormat,
-                .usage = mythril::TextureUsageBits_Attachment | mythril::TextureUsageBits_Sampled,
-                .debugName = debug_name,
+                .debugName = std::format("Point Light Shadow Tex {}", i),
             });
-            rgPointLightShadowTex[i] = graph.importTexture(pointLightShadowTex[i]);
         }
         const mythril::Shader& pointshadowShader = loadShader(shaders::PointShadow::kSpirvFile, "Point Shadow Map Shader");
         mythril::GraphicsPipeline pointShadowGraphicsPipeline = ctx->createGraphicsPipeline({
@@ -1118,10 +1094,7 @@ int main() {
             pointlight_farplane,
             shadowMatrices);
 
-        mythril::Buffer pointLightShadowMatrixBuf = ctx->createBuffer({
-            .size = sizeof(glm::mat4) * kNumPointLights * 6,
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
+        const mythril::GraphBuffer rgPointLightShadowMatrices = graph.createBuffer(*ctx, {
             .initialData = shadowMatrices,
             .debugName = "Point Light Shadow Matrices Buffer",
         });
@@ -1186,25 +1159,16 @@ int main() {
             0.1f,
             0.1f);
 
-        mythril::Buffer particles_buffer = ctx->createBuffer({
-            .size = particles.size() * sizeof(shaders::Particles::ParticleData),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
+        const mythril::GraphBuffer rgParticles = graph.createBuffer(*ctx, {
             .initialData = particles,
             .debugName = "Particle Buffer",
         });
 
-        mythril::Buffer particle_vertex_buffer = ctx->createBuffer({
-            .size = Primitives::kHexVertices.size() * sizeof(Primitives::Vertex2D),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
+        const mythril::GraphBuffer rgParticleVertices = graph.createBuffer(*ctx, {
             .initialData = Primitives::kHexVertices,
             .debugName = "Quad Vertex Buffer",
         });
-        mythril::Buffer particle_index_buffer = ctx->createBuffer({
-            .size = Primitives::kHexIndices.size() * sizeof(uint32_t),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Index,
-            .storage = mythril::StorageType::Device,
+        const mythril::GraphBuffer rgParticleIndices = graph.createBuffer(*ctx, {
             .initialData = Primitives::kHexIndices,
             .debugName = "Quad Index Buffer",
         });
@@ -1289,15 +1253,6 @@ int main() {
         glm::vec3 agxPower = { 1.f, 1.f, 1.f };
         float agxSaturation = 1.f;
 
-        const mythril::GraphBuffer rgFrameData = graph.importBuffer(frameDataHandle);
-        const mythril::GraphBuffer rgPointLightShadowMatrices = graph.importBuffer(pointLightShadowMatrixBuf);
-        const mythril::GraphBuffer rgOpaqueSponzaVertices = graph.importBuffer(opaqueSponzaVertexBuf);
-        const mythril::GraphBuffer rgOpaqueSponzaIndices = graph.importBuffer(opaqueSponzaIndexBuf);
-        const mythril::GraphBuffer rgOpaqueSponzaIndirect = graph.importBuffer(opaqueSponzaIndirectBuf);
-        const mythril::GraphBuffer rgParticles = graph.importBuffer(particles_buffer);
-        const mythril::GraphBuffer rgParticleVertices = graph.importBuffer(particle_vertex_buffer);
-        const mythril::GraphBuffer rgParticleIndices = graph.importBuffer(particle_index_buffer);
-
         struct SponzaDraw {
             const AssetCompiled* asset = nullptr;
             mythril::GraphicsPipelineHandle pipeline;
@@ -1329,7 +1284,7 @@ int main() {
             }
         };
         glm::mat4 projViewFromCamera;
-        const auto setupSponzaDraw = [&](SponzaDraw& d, const mythril::GraphicsPipeline& pipeline, bool transparent) {
+        const auto setupSponzaDraw = [&](mythril::GraphicsPassBuilder& b, SponzaDraw& d, const mythril::GraphicsPipeline& pipeline, bool transparent) {
             d.asset = &sponzaCompiled;
             d.pipeline = pipeline.handle();
             d.transparent = transparent;
@@ -1338,7 +1293,7 @@ int main() {
             d.push = {
                 .model = scaledModel,
                 .mvp = projViewFromCamera * scaledModel,
-                .frame = ctx->gpuAddress(frameDataHandle),
+                .frame = b.gpuAddress(rgFrameData),
                 .tintColor = { 1, 1, 1, 1 },
                 .linearSampler = repeatSampler,
                 .shadowSamplerComparison = shadowSampler,
@@ -1349,8 +1304,8 @@ int main() {
             mythril::GraphicsPipelineHandle pipeline;
             float depthBiasConstant = 0.f;
             float depthBiasSlope = 0.f;
-            mythril::BufferHandle indexBuffer;
-            mythril::Buffer* indirectBuffer = nullptr;
+            mythril::GraphBuffer indexBuffer;
+            mythril::GraphBuffer indirectBuffer;
             uint32_t drawCount = 0;
         };
         struct BloomChain {
@@ -1393,13 +1348,13 @@ int main() {
                 b.dependency(rgOpaqueSponzaIndirect, mythril::BufferAccess::IndirectRead);
                 d.draw = {
                     .pipeline = depthPrepassPipeline.handle(),
-                    .indexBuffer = opaqueSponzaIndexBuf.handle(),
-                    .indirectBuffer = &opaqueSponzaIndirectBuf,
+                    .indexBuffer = rgOpaqueSponzaIndices,
+                    .indirectBuffer = rgOpaqueSponzaIndirect,
                     .drawCount = opaqueDrawCount,
                 };
                 d.push = {
                     .mvp = projViewFromCamera * scaledModel,
-                    .vba = ctx->gpuAddress(opaqueSponzaVertexBuf),
+                    .vba = b.gpuAddress(rgOpaqueSponzaVertices),
                 };
             },
                 [](const DepthPrepassData& d, mythril::GraphicsCmd& cmd) {
@@ -1407,7 +1362,7 @@ int main() {
                     cmd.cmdBindDepthState({ mythril::CompareOp::Greater, true });
                     cmd.cmdPushConstants(d.push);
                     cmd.cmdBindIndexBuffer(d.draw.indexBuffer);
-                    cmd.cmdDrawIndexedIndirect(*d.draw.indirectBuffer, 0, d.draw.drawCount);
+                    cmd.cmdDrawIndexedIndirect(d.draw.indirectBuffer, 0, d.draw.drawCount);
                 });
 
             {
@@ -1439,13 +1394,13 @@ int main() {
                     shadowPipeline.handle(),
                     depthBiasConstant,
                     depthBiasSlope,
-                    opaqueSponzaIndexBuf.handle(),
-                    &opaqueSponzaIndirectBuf,
+                    rgOpaqueSponzaIndices,
+                    rgOpaqueSponzaIndirect,
                     opaqueDrawCount
                 };
                 d.push = {
                     .mvp = lightSpaceMatrix * scaledModel,
-                    .vba = ctx->gpuAddress(opaqueSponzaVertexBuf),
+                    .vba = b.gpuAddress(rgOpaqueSponzaVertices),
                 };
             },
                 [](const ShadowMapData& d, mythril::GraphicsCmd& cmd) {
@@ -1455,7 +1410,7 @@ int main() {
                     cmd.cmdSetDepthBias(d.draw.depthBiasConstant, d.draw.depthBiasSlope, 0.f);
                     cmd.cmdPushConstants(d.push);
                     cmd.cmdBindIndexBuffer(d.draw.indexBuffer);
-                    cmd.cmdDrawIndexedIndirect(*d.draw.indirectBuffer, 0, d.draw.drawCount);
+                    cmd.cmdDrawIndexedIndirect(d.draw.indirectBuffer, 0, d.draw.drawCount);
                 });
             graph.addTransferPass("per_frame_scene_uploads", [&](mythril::TransferBuilder& b) {
                 frameBuffer = b.update(frameBuffer, frameData);
@@ -1481,13 +1436,13 @@ int main() {
                     b.dependency(rgOpaqueSponzaIndirect, mythril::BufferAccess::IndirectRead);
                     d.draw = {
                         .pipeline = pointShadowGraphicsPipeline.handle(),
-                        .indexBuffer = opaqueSponzaIndexBuf.handle(),
-                        .indirectBuffer = &opaqueSponzaIndirectBuf,
+                        .indexBuffer = rgOpaqueSponzaIndices,
+                        .indirectBuffer = rgOpaqueSponzaIndirect,
                         .drawCount = opaqueDrawCount,
                     };
                     d.push = {
-                        .matrices = ctx->gpuAddress(pointLightShadowMatrixBuf),
-                        .vba = ctx->gpuAddress(opaqueSponzaVertexBuf),
+                        .matrices = b.gpuAddress(shadowMatrixBuffer),
+                        .vba = b.gpuAddress(rgOpaqueSponzaVertices),
                         .model = scaledModel,
                         .nLight = static_cast<uint32_t>(i),
                         .lightPos = lightingData.pointLights[i].position,
@@ -1499,7 +1454,7 @@ int main() {
                         cmd.cmdBindDepthState({ mythril::CompareOp::LessEqual, true });
                         cmd.cmdPushConstants(d.push);
                         cmd.cmdBindIndexBuffer(d.draw.indexBuffer);
-                        cmd.cmdDrawIndexedIndirect(*d.draw.indirectBuffer, 0, d.draw.drawCount);
+                        cmd.cmdDrawIndexedIndirect(d.draw.indirectBuffer, 0, d.draw.drawCount);
                     });
             }
             struct Sky {
@@ -1519,7 +1474,7 @@ int main() {
                 b.dependency(frameBuffer, mythril::BufferAccess::ShaderRead);
                 d.pipeline = skyPipeline.handle();
                 d.push = {
-                    .frame = ctx->gpuAddress(frameDataHandle),
+                    .frame = b.gpuAddress(rgFrameData),
                     .sunDirection = sun_quaternion * glm::vec3(0.f, 0.f, -1.f),
                 };
             },
@@ -1544,7 +1499,7 @@ int main() {
                     for (const mythril::GraphTexture tex: pointShadowMaps)
                         b.dependency(tex, mythril::TextureAccess::Sampled);
                     b.dependency(frameBuffer, mythril::BufferAccess::ShaderRead);
-                    setupSponzaDraw(d, pipeline, transparent);
+                    setupSponzaDraw(b, d, pipeline, transparent);
                 },
                     &SponzaDraw::draw);
             };
@@ -1555,7 +1510,7 @@ int main() {
             });
             struct Particles {
                 mythril::GraphicsPipelineHandle pipeline;
-                mythril::BufferHandle indexBuffer;
+                mythril::GraphBuffer indexBuffer;
                 uint32_t instanceCount = 0;
                 shaders::Particles::ParticlePushConstant push;
             };
@@ -1573,12 +1528,12 @@ int main() {
                 b.dependency(rgParticleVertices, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgParticleIndices, mythril::BufferAccess::IndexRead);
                 d.pipeline = particle_pipeline.handle();
-                d.indexBuffer = particle_index_buffer.handle();
+                d.indexBuffer = rgParticleIndices;
                 d.instanceCount = static_cast<uint32_t>(particles.size());
                 d.push = {
-                    .vba = ctx->gpuAddress(particle_vertex_buffer),
-                    .particles = ctx->gpuAddress(particles_buffer),
-                    .frame = ctx->gpuAddress(frameDataHandle),
+                    .vba = b.gpuAddress(rgParticleVertices),
+                    .particles = b.gpuAddress(particleBuffer),
+                    .frame = b.gpuAddress(rgFrameData),
                     .brightness = particle_emission,
                     .speed = particle_speed,
                 };
@@ -1762,7 +1717,7 @@ int main() {
                     .arrow = &arrowCompiled,
                     .pipeline = redDebugPipeline.handle(),
                     .model = model,
-                    .frame = ctx->gpuAddress(frameDataHandle),
+                    .frame = b.gpuAddress(rgFrameData),
                 };
             },
                 [](const ShadowPosDebug& d, mythril::GraphicsCmd& cmd) {
@@ -1929,7 +1884,7 @@ int main() {
             ImGui::Begin("Previews", nullptr, window_flags);
             ImGui::Image(rgShadowMap, { 200, 200 });
             ImGui::Text("Average Luminance");
-            ImGui::Image(adaptedLuminanceTextures[lumFlip], { 100, 100 });
+            ImGui::Image(rgAdaptedLuminanceTextures[lumFlip], { 100, 100 });
             // for (int face = 0; face < 6; face++) {
             // ImGui::Image(pointLightShadowTex[0], pointLightShadowTex[0].getView(0, face), {200, 200});
             // }

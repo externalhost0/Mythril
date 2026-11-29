@@ -326,36 +326,27 @@ int main() {
             .debugName = "Skinning Pipeline",
         });
 
-        mythril::Buffer vertexBuffer = ctx->createBuffer({
+        mythril::RenderGraph graph;
+        const mythril::GraphBuffer rgVertices = graph.createBuffer(*ctx, {
             .size = sizeof(mythril::GPU::SkinnedVertex) * model.vertices.size(),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .initialData = model.vertices,
             .debugName = "Skinned Vertex Buffer",
         });
-        mythril::Buffer indexBuffer = ctx->createBuffer({
+        const mythril::GraphBuffer rgIndices = graph.createBuffer(*ctx, {
             .size = sizeof(uint32_t) * model.indices.size(),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Index,
-            .storage = mythril::StorageType::Device,
             .initialData = model.indices,
             .debugName = "Skinned Index Buffer",
         });
-        mythril::Buffer jointMatrixBuffer = ctx->createBuffer({
+        const mythril::GraphBuffer rgJointMatrices = graph.createBuffer(*ctx, {
             .size = sizeof(glm::mat4) * jointCount,
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "Joint Matrix Palette",
         });
-        mythril::Buffer jointDualQuatBuffer = ctx->createBuffer({
+        const mythril::GraphBuffer rgJointDualQuats = graph.createBuffer(*ctx, {
             .size = sizeof(mythril::GPU::DualQuat) * jointCount,
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "Joint Dual Quaternion Palette",
         });
-        mythril::Buffer frameDataBuffer = ctx->createBuffer({
+        const mythril::GraphBuffer rgFrameData = graph.createBuffer(*ctx, {
             .size = sizeof(mythril::GPU::FrameData),
-            .usage = mythril::BufferUsageBits::BufferUsageBits_Storage,
-            .storage = mythril::StorageType::Device,
             .debugName = "Frame Data Buffer",
         });
 
@@ -366,7 +357,6 @@ int main() {
         Pose pose = evaluatePose(model, 0.f, rotationOffsets);
         mythril::GPU::FrameData frameData{};
 
-        mythril::RenderGraph graph;
         const mythril::GraphTexture rgColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
             .format = VK_FORMAT_R8G8B8A8_UNORM,
@@ -377,15 +367,10 @@ int main() {
             .format = VK_FORMAT_D32_SFLOAT_S8_UINT,
             .debugName = "Depth Texture",
         });
-        const mythril::GraphBuffer rgJointMatrices = graph.importBuffer(jointMatrixBuffer);
-        const mythril::GraphBuffer rgJointDualQuats = graph.importBuffer(jointDualQuatBuffer);
-        const mythril::GraphBuffer rgFrameData = graph.importBuffer(frameDataBuffer);
-        const mythril::GraphBuffer rgVertices = graph.importBuffer(vertexBuffer);
-        const mythril::GraphBuffer rgIndices = graph.importBuffer(indexBuffer);
 
         struct SkinPass {
             mythril::GraphicsPipelineHandle pipeline;
-            mythril::BufferHandle indexBuffer;
+            mythril::GraphBuffer indexBuffer;
             uint32_t indexCount = 0;
             glm::mat4 model{};
             VkDeviceAddress vertices = 0;
@@ -424,13 +409,13 @@ int main() {
                 b.dependency(rgVertices, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgIndices, mythril::BufferAccess::IndexRead);
                 d.pipeline = skinningPipeline.handle();
-                d.indexBuffer = indexBuffer.handle();
+                d.indexBuffer = rgIndices;
                 d.indexCount = static_cast<uint32_t>(model.indices.size());
                 d.model = pose.globals[model.meshNode];
-                d.vertices = ctx->gpuAddress(vertexBuffer);
-                d.frame = ctx->gpuAddress(frameDataBuffer);
-                d.jointMatrices = ctx->gpuAddress(jointMatrixBuffer);
-                d.jointDualQuats = ctx->gpuAddress(jointDualQuatBuffer);
+                d.vertices = b.gpuAddress(rgVertices);
+                d.frame = b.gpuAddress(frame);
+                d.jointMatrices = b.gpuAddress(jointMatrices);
+                d.jointDualQuats = b.gpuAddress(jointDualQuats);
                 d.skinningMode = static_cast<uint32_t>(skinningMode);
                 d.viewMode = static_cast<uint32_t>(viewMode);
                 d.selectedJoint = static_cast<uint32_t>(selectedSlot);
