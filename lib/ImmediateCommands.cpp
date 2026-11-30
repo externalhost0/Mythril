@@ -66,9 +66,8 @@ namespace mythril {
     }
     const detail::CommandBufferWrapper& ImmediateCommands::acquire() {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_ACQUIRE);
-        if (!_numAvailableCommandBuffers) {
-            _purge();
-        }
+        // reclaim on every acquire so resets spread across frames instead of bursting when the ring runs dry
+        _purge();
         while (!_numAvailableCommandBuffers) {
             LOG_SYSTEM(LogType::Warning, "Waiting for command buffers..");
             _purge();
