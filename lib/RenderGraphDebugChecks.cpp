@@ -95,8 +95,12 @@ namespace mythril {
                     LOG_PASS(LogType::Suggestion, desc, "Stores graph texture '{}' but no pass reads what it writes. Use StoreOp::DONT_CARE, which also allows memoryless.", nameOf(texture));
             }
             for (const TransferOp& op: desc.transferOps) {
-                if (const auto* upload = std::get_if<UploadOp>(&op); upload && upload->bytes.size() <= 65536 && isNew("small upload " + desc.name))
-                    LOG_PASS(LogType::Suggestion, desc, "Uploads {} bytes (<= 64KB), use TransferBuilder::update instead for a faster operation!", upload->bytes.size());
+                const auto* upload = std::get_if<UploadOp>(&op);
+                if (!upload || upload->bytes.size() > 65536)
+                    continue;
+                const std::string_view name = std::ranges::find(_buffers, upload->dst, &GraphBufferResource::handle)->debugName;
+                if (isNew("small upload " + desc.name + " " + std::string(name)))
+                    LOG_PASS(LogType::Suggestion, desc, "Uploads {} bytes (<= 64KB) to buffer '{}', use TransferBuilder::update instead for a faster (inline) operation!", upload->bytes.size(), name);
             }
         }
     }
