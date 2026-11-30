@@ -12,7 +12,7 @@ namespace mythril {
     using namespace detail;
 
 #ifdef DEBUG
-    void RenderGraph::reportDeclarations(const std::vector<uint32_t>& culled_order, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const {
+    void RenderGraph::reportDeclarations(CTX& rCtx, const std::vector<uint32_t>& culled_order, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const {
         const auto isNew = [&](const std::string& key) {
             return findings.insert(key).second && !_debug->findings.contains(key);
         };
@@ -62,8 +62,9 @@ namespace mythril {
                 if (std::ranges::find(buffers.begin(), first, first->handle, &BufferDependencyDesc::handle) != first)
                     continue;
                 std::vector<BufferAccess> accesses;
+                // each copy into a buffer declares its own TransferWrite, so repeats there are expected
                 for (const BufferDependencyDesc& dependency: buffers)
-                    if (dependency.handle == first->handle)
+                    if (dependency.handle == first->handle && dependency.access != BufferAccess::TransferWrite)
                         accesses.push_back(dependency.access);
                 const auto count = [&](const BufferAccess access) {
                     return std::ranges::count(accesses, access);
@@ -96,7 +97,7 @@ namespace mythril {
             }
             for (const TransferOp& op: desc.transferOps) {
                 const auto* upload = std::get_if<UploadOp>(&op);
-                if (!upload || upload->bytes.size() > 65536)
+                if (!upload || upload->bytes.size() > 65536 || rCtx.access(upload->dst).isMapped())
                     continue;
                 const std::string_view name = std::ranges::find(_buffers, upload->dst, &GraphBufferResource::handle)->debugName;
                 if (isNew("small upload " + desc.name + " " + std::string(name)))

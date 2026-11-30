@@ -1210,7 +1210,7 @@ namespace mythril {
         const auto isNew = [&](const std::string& key) {
             return findings.insert(key).second && !_debug->findings.contains(key);
         };
-        reportDeclarations(culled_order, passUses, findings);
+        reportDeclarations(rCtx, culled_order, passUses, findings);
 #endif
 
         const auto usable = [&](const std::unique_ptr<ImmediateCommands>& imm) {

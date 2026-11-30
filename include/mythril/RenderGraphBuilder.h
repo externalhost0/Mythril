@@ -484,7 +484,7 @@ namespace mythril {
         void observeDispatch(const CompiledPass& pass, const PassMember& member) const;
         void reportObservedUses(const CompiledPass& pass, const PassMember& member) const;
         void reportDepthBlockedMerges(size_t passIdx) const;
-        void reportDeclarations(const std::vector<uint32_t>& culled_order, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const;
+        void reportDeclarations(CTX& rCtx, const std::vector<uint32_t>& culled_order, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const;
 #endif
         void addTransferDesc(PassDesc&& desc);
 
