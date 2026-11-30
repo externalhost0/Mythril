@@ -23,7 +23,9 @@ namespace mythril {
     public:
         // VK_NULL_HANDLE when out of date, no image was acquired
         VkSemaphore acquire();
-        void present(VkSemaphore waitSemaphore);
+        // the frame's submit signals this, present waits on it
+        VkSemaphore presentSemaphore() const { return _vkPresentSemaphores[_imageIndex]; }
+        void present();
 
     public:
         uint32_t getNumOfSwapchainImages() const { return _numSwapchainImages; }
@@ -50,6 +52,7 @@ namespace mythril {
         // these can be different
         // indexed by _imageIndex
         TextureHandle _swapchainTextures[kMAX_SWAPCHAIN_IMAGES] = {};
+        VkSemaphore _vkPresentSemaphores[kMAX_SWAPCHAIN_IMAGES] = {};
 
         // indexed by _frameIndex
         VkSemaphore _vkAcquireSemaphores[kNUM_FRAMES_IN_FLIGHT] = {};

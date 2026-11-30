@@ -172,7 +172,7 @@ namespace mythril {
         }
         return vkWaitForFences(_vkDevice, 1, &buf._fence, VK_TRUE, 0) == VK_SUCCESS;
     }
-    SubmitHandle ImmediateCommands::submit(const detail::CommandBufferWrapper& wrapper) {
+    SubmitHandle ImmediateCommands::submit(const detail::CommandBufferWrapper& wrapper, const VkSemaphore presentSignal) {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_SUBMIT);
         ASSERT_MSG(wrapper._isEncoding, "Command buffer must be encoding!");
         VK_CHECK(vkEndCommandBuffer(wrapper._cmdBuf));
@@ -190,7 +190,7 @@ namespace mythril {
         std::array<VkSemaphoreSubmitInfo, 2 + std::tuple_size_v<decltype(_signals)>> signalSemaphores = {
             VkSemaphoreSubmitInfo{
                 .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-                .semaphore = wrapper._semaphore,
+                .semaphore = presentSignal ? presentSignal : wrapper._semaphore,
                 .stageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             },
             VkSemaphoreSubmitInfo{
@@ -221,7 +221,7 @@ namespace mythril {
 
         ++_timelineValue;
         _numTimelineWaits = 0;
-        _lastSubmitSemaphore.semaphore = wrapper._semaphore;
+        _lastSubmitSemaphore.semaphore = presentSignal ? VK_NULL_HANDLE : wrapper._semaphore;
         _lastSubmitHandle = wrapper._handle;
         _waitSemaphore.semaphore = VK_NULL_HANDLE;
         _numSignals = 0;

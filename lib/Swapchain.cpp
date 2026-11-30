@@ -218,12 +218,15 @@ namespace mythril {
             VK_CHECK(vkCreateSemaphore(_ctx._vkDevice, &semaphoreInfo, nullptr, &_vkAcquireSemaphores[i]));
             VK_CHECK(vkCreateFence(_ctx._vkDevice, &fenceInfo, nullptr, &_vkAcquireFences[i]));
         }
+        for (uint32_t i = 0; i < _numSwapchainImages; i++)
+            VK_CHECK(vkCreateSemaphore(_ctx._vkDevice, &semaphoreInfo, nullptr, &_vkPresentSemaphores[i]));
     }
 
     Swapchain::~Swapchain() {
         // DESTROY MAIN SWAPCHAIN DATA //
         for (int i = 0; i < _numSwapchainImages; i++) {
             _ctx.destroy(_swapchainTextures[i]);
+            vkDestroySemaphore(_ctx._vkDevice, _vkPresentSemaphores[i], nullptr);
         }
         vkDestroySwapchainKHR(_ctx._vkDevice, _vkSwapchain, nullptr);
         // DESTROY SECONDARY DATA //
@@ -253,12 +256,12 @@ namespace mythril {
         return vkAcquireSemaphore;
     }
 
-    void Swapchain::present(VkSemaphore waitSemaphore) {
+    void Swapchain::present() {
         MYTH_PROFILER_FUNCTION_N("Swapchain Present");
         const VkPresentInfoKHR present_info = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = 1,
-            .pWaitSemaphores = &waitSemaphore,
+            .pWaitSemaphores = &_vkPresentSemaphores[_imageIndex],
             .swapchainCount = 1,
             .pSwapchains = &_vkSwapchain,
             .pImageIndices = &_imageIndex,

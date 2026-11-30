@@ -2040,12 +2040,12 @@ namespace mythril {
         TracyVkCollect(_tracyPlugin.getTracyVkCtx(), cmd._wrapper->_cmdBuf);
 #endif
         _immGraphics->signalSemaphore(_timelineSemaphore, _currentFrameNumber + 1);
-        cmd._lastSubmitHandle = _immGraphics->submit(*cmd._wrapper);
+        cmd._lastSubmitHandle = _immGraphics->submit(*cmd._wrapper, presents ? _swapchain->presentSemaphore() : VK_NULL_HANDLE);
         _staging->onGraphSubmit(cmd._lastSubmitHandle);
         if (presents) {
             const AllocatedTexture* backBuffer = _texturePool.get(_swapchain->getCurrentSwapchainTextureHandle());
             ASSERT(backBuffer->getImageLayout(backBuffer->getWholeRange()) == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-            _swapchain->present(_immGraphics->acquireLastSubmitSemaphore());
+            _swapchain->present();
         }
         _currentFrameNumber++;
         vmaSetCurrentFrameIndex(_vmaAllocator, static_cast<uint32_t>(_currentFrameNumber));

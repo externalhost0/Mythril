@@ -41,7 +41,8 @@ namespace mythril {
         bool isReady(SubmitHandle handle, bool fastCheckNoVulkan = false) const;
         VkFence getVkFence(SubmitHandle handle) const;
         const detail::CommandBufferWrapper& acquire();
-        SubmitHandle submit(const detail::CommandBufferWrapper& wrapper);
+        // a present signal replaces the buffer's own semaphore, the swapchain owns its reuse
+        SubmitHandle submit(const detail::CommandBufferWrapper& wrapper, VkSemaphore presentSignal = VK_NULL_HANDLE);
 
         // binary, only the swapchain acquire uses this
         void waitSemaphore(VkSemaphore semaphore);
@@ -53,7 +54,6 @@ namespace mythril {
         uint32_t getQueueFamilyIndex() const { return _queueFamilyIndex; }
         VkQueue getQueue() const { return _vkQueue; }
 
-        VkSemaphore acquireLastSubmitSemaphore() { return std::exchange(_lastSubmitSemaphore.semaphore, VK_NULL_HANDLE); }
         SubmitHandle getLastSubmitHandle() const { return _lastSubmitHandle; };
         SubmitHandle getNextSubmitHandle() const { return _nextSubmitHandle; };
 
