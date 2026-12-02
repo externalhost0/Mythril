@@ -94,14 +94,15 @@ export T getDescriptorFromHandle<T : IOpaqueDescriptor>(DescriptorHandle<T> hand
     }
 
     static bool DeclaresBindlessOverride(slang::DeclReflection* moduleDecl) {
-        auto children = moduleDecl->getChildren();
-        return std::any_of(children.begin(), children.end(), [](slang::DeclReflection* child) {
+        for (slang::DeclReflection* child: moduleDecl->getChildren()) {
             const auto kind = child->getKind();
             if (kind != slang::DeclReflection::Kind::Func && kind != slang::DeclReflection::Kind::Generic)
-                return false;
+                continue;
             const char* name = child->getName();
-            return name && std::strcmp(name, kBindlessFunctionName) == 0;
-        });
+            if (name && std::strcmp(name, kBindlessFunctionName) == 0)
+                return true;
+        }
+        return false;
     }
 
     std::string SlangCompiler::findBindlessOverride() const {

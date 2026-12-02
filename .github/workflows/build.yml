@@ -70,4 +70,4 @@ jobs:
           -DMYTH_ENABLE_TRACY=ON
 
       - name: Build
-        run: cmake --build build --config Debug --target mythril --parallel
+        run: cmake --build build --config Debug --target mythril mythril-reflect --parallel
