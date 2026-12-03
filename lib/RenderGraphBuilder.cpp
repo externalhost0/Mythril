@@ -68,6 +68,11 @@ namespace mythril {
 #endif
         return { handle, rCtx.getTextureDimensions(handle) };
     }
+    TextureArea RenderGraph::resolveArea(const CTX& rCtx, const CompiledPass& pass, const PassMember& member, const GraphTexture texture) const {
+        resolve(rCtx, pass, member, texture);
+        const TextureShape shape = shapeOf(rCtx, texture);
+        return { shape.used, shape.dimensions };
+    }
 
     GraphTexture RenderGraph::importTexture(const Texture& texture) {
         ASSERT_MSG(texture.valid(), "RenderGraph::importTexture called with an invalid texture.");
@@ -303,7 +308,7 @@ namespace mythril {
 
     GraphExtent RenderGraph::createExtent(const Dimensions dimensions) {
         ASSERT_MSG(dimensions.width > 0 && dimensions.height > 0, "RenderGraph::createExtent needs a non zero extent.");
-        _extents.emplace_back(Dimensions{ dimensions.width, dimensions.height, 1 });
+        _extents.push_back({ .size = Dimensions{ dimensions.width, dimensions.height, 1 } });
         return GraphExtent{ static_cast<uint32_t>(_extents.size() - 1) };
     }
 
@@ -311,17 +316,22 @@ namespace mythril {
         ASSERT_MSG(extent != GraphExtent::swapchain(), "The swapchain extent follows CTX::recreateSwapchain and cannot be set.");
         ASSERT_MSG(extent._index < _extents.size(), "GraphExtent does not belong to this RenderGraph.");
         ASSERT_MSG(dimensions.width > 0 && dimensions.height > 0, "RenderGraph::setExtent needs a non zero extent.");
-        _extents[extent._index] = Dimensions{ dimensions.width, dimensions.height, 1 };
+        _extents[extent._index].size = Dimensions{ dimensions.width, dimensions.height, 1 };
     }
 
-    Dimensions RenderGraph::extentOf(const CTX& rCtx, const GraphExtent extent) const {
-        return _extents[extent._index].value_or(rCtx.getSwapchainDimensions());
+    void RenderGraph::reserveExtent(const GraphExtent extent, const Dimensions capacity) {
+        ASSERT_MSG(extent._index < _extents.size(), "GraphExtent does not belong to this RenderGraph.");
+        ASSERT_MSG(capacity.width > 0 && capacity.height > 0, "RenderGraph::reserveExtent needs a non zero capacity.");
+        _extents[extent._index].capacity = Dimensions{ capacity.width, capacity.height, 1 };
     }
 
-    Dimensions RenderGraph::sizeOf(const CTX& rCtx, const GraphTextureSpec& spec) const {
-        if (const auto* relative = std::get_if<RelativeSize>(&spec.size))
-            return ScaleExtent(extentOf(rCtx, relative->extent), relative->scale);
-        return std::get<Dimensions>(spec.size);
+    TextureArea RenderGraph::areaOf(const CTX& rCtx, const GraphTextureSpec& spec) const {
+        if (const auto* relative = std::get_if<RelativeSize>(&spec.size)) {
+            const ExtentState& extent = _extents[relative->extent._index];
+            return RelativeArea(extent.size.value_or(rCtx.getSwapchainDimensions()), extent.capacity, relative->scale);
+        }
+        const Dimensions fixed = std::get<Dimensions>(spec.size);
+        return { fixed, fixed };
     }
 
     BasePassBuilder::BasePassBuilder(RenderGraph& rGraph, const char* pName, const PassDesc::Type type) :
@@ -449,11 +459,10 @@ namespace mythril {
         VkBufferImageCopy region;
         VkDeviceSize bytes;
     };
-    static PackedMip PackMip(const AllocatedTexture& tex, const TextureDesc& desc, const CompiledPass& pass) {
+    static PackedMip PackMip(const AllocatedTexture& tex, const Dimensions full, const TextureDesc& desc, const CompiledPass& pass) {
         const uint32_t mip = desc.baseLevel.value_or(0);
         const uint32_t baseLayer = desc.baseLayer.value_or(0);
         const uint32_t numLayers = desc.numLayers.value_or(desc.baseLayer.has_value() ? 1 : tex.getNumLayers());
-        const Dimensions full = tex.getDimensions();
         const VkExtent3D extent = { std::max(1u, full.width >> mip), std::max(1u, full.height >> mip), std::max(1u, full.depth >> mip) };
         const VkImageAspectFlags aspect = vkutil::AspectMaskFromFormat(tex.getFormat());
         ASSERT_PASS(std::has_single_bit(aspect), pass, "'{}' has depth and stencil, which one copy cannot cover.", tex.getDebugName());
@@ -468,14 +477,14 @@ namespace mythril {
     void RenderGraph::RecordReadback(CommandBuffer& cmd, const CompiledPass& pass, const ReadbackOp& op) const {
         const AllocatedTexture& tex = cmd._ctx->view(ResolveHandle(_textures, *cmd._ctx, op.src.texture));
         const AllocatedBuffer& buf = cmd._ctx->view(op.dst);
-        const PackedMip packed = PackMip(tex, op.src, pass);
+        const PackedMip packed = PackMip(tex, shapeOf(*cmd._ctx, op.src.texture).used, op.src, pass);
         ASSERT_PASS(packed.bytes <= buf._bufferSize, pass, "TransferBuilder::readback: '{}' needs {} bytes, '{}' has {}.", tex.getDebugName(), packed.bytes, buf._debugName, buf._bufferSize);
         ASSERT_PASS(buf._vkUsageFlags & VK_BUFFER_USAGE_TRANSFER_DST_BIT, pass, "TransferBuilder::readback: buffer '{}' was not created with TRANSFER_DST usage.", buf._debugName);
         vkCmdCopyImageToBuffer(cmd._wrapper->_cmdBuf, tex.getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf._vkBuffer, 1, &packed.region);
     }
     void RenderGraph::RecordImageUpload(CommandBuffer& cmd, const CompiledPass& pass, const ImageUploadOp& op) const {
         const AllocatedTexture& tex = cmd._ctx->view(ResolveHandle(_textures, *cmd._ctx, op.dst.texture));
-        PackedMip packed = PackMip(tex, op.dst, pass);
+        PackedMip packed = PackMip(tex, shapeOf(*cmd._ctx, op.dst.texture).used, op.dst, pass);
         ASSERT_PASS(op.bytes.size() == packed.bytes, pass, "TransferBuilder::upload: '{}' needs {} bytes for the mip, got {}.", tex.getDebugName(), packed.bytes, op.bytes.size());
         ASSERT_PASS(tex._vkUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT, pass, "TransferBuilder::upload: texture '{}' was not created with TRANSFER_DST usage.", tex.getDebugName());
         packed.region.bufferOffset = cmd._ctx->_staging->stageContiguous(op.bytes.data(), op.bytes.size());
@@ -483,7 +492,7 @@ namespace mythril {
     }
 
     // enters with mip 0 in TRANSFER_SRC and the rest in TRANSFER_DST, and leaves them that way so the trackers stay right
-    void RenderGraph::RecordGenerateMips(VkCommandBuffer cmd, const CompiledPass& pass, const AllocatedTexture& tex) {
+    void RenderGraph::RecordGenerateMips(VkCommandBuffer cmd, const CompiledPass& pass, const AllocatedTexture& tex, const Dimensions full) {
         constexpr VkFormatFeatureFlags kBlit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
         const VkFormatFeatureFlags features = tex._vkFormatProperties.optimalTilingFeatures;
         ASSERT_PASS((features & kBlit) == kBlit, pass, "TransferBuilder::generateMipmaps: format {} of '{}' cannot be blitted.", string_VkFormat(tex.getFormat()), tex.getDebugName());
@@ -491,7 +500,6 @@ namespace mythril {
         const VkImageAspectFlags aspect = vkutil::AspectMaskFromFormat(tex.getFormat());
         const uint32_t numMips = tex.getNumMips();
         const uint32_t numLayers = tex.getNumLayers();
-        const Dimensions full = tex.getDimensions();
         constexpr vkutil::StageAccess kWrite = {
             .stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
             .access = VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -521,15 +529,18 @@ namespace mythril {
     void RenderGraph::RecordTransferOps(CommandBuffer& cmd, const CompiledPass& pass) const {
         for (const TransferOp& op: pass.transferOps) {
             if (const auto* copy = std::get_if<CopyOp>(&op)) {
-                if (IsBackBuffer(_textures, copy->dst))
-                    cmd.cmdCopyImageToSwapchain(ResolveHandle(_textures, *cmd._ctx, copy->src));
-                else
-                    cmd.cmdCopyImage(ResolveHandle(_textures, *cmd._ctx, copy->src), ResolveHandle(_textures, *cmd._ctx, copy->dst));
+                const Dimensions srcUsed = shapeOf(*cmd._ctx, copy->src).used;
+                const Dimensions dstUsed = shapeOf(*cmd._ctx, copy->dst).used;
+                ASSERT_PASS(srcUsed.width == dstUsed.width && srcUsed.height == dstUsed.height, pass, "TransferBuilder::copy: used area {}x{} of the source does not match {}x{} of the destination.", srcUsed.width, srcUsed.height, dstUsed.width, dstUsed.height);
+                const TextureHandle src = ResolveHandle(_textures, *cmd._ctx, copy->src);
+                const TextureHandle dst = ResolveHandle(_textures, *cmd._ctx, copy->dst);
+                cmd.cmdCopyImageArea(src, dst, { srcUsed.width, srcUsed.height });
             } else if (const auto* blit = std::get_if<BlitOp>(&op)) {
-                if (IsBackBuffer(_textures, blit->dst))
-                    cmd.cmdBlitImageToSwapchain(ResolveHandle(_textures, *cmd._ctx, blit->src));
-                else
-                    cmd.cmdBlitImage(ResolveHandle(_textures, *cmd._ctx, blit->src), ResolveHandle(_textures, *cmd._ctx, blit->dst));
+                const Dimensions srcUsed = shapeOf(*cmd._ctx, blit->src).used;
+                const Dimensions dstUsed = shapeOf(*cmd._ctx, blit->dst).used;
+                const TextureHandle src = ResolveHandle(_textures, *cmd._ctx, blit->src);
+                const TextureHandle dst = ResolveHandle(_textures, *cmd._ctx, blit->dst);
+                cmd.cmdBlitImageArea(src, dst, { srcUsed.width, srcUsed.height }, { dstUsed.width, dstUsed.height });
             } else if (const auto* update = std::get_if<UpdateOp>(&op)) {
                 const std::span<const std::byte> data = update->bytes;
                 AllocatedBuffer& buf = cmd._ctx->access(update->dst);
@@ -566,7 +577,7 @@ namespace mythril {
             } else if (const auto* imageUpload = std::get_if<ImageUploadOp>(&op)) {
                 RecordImageUpload(cmd, pass, *imageUpload);
             } else if (const auto* mips = std::get_if<GenerateMipsOp>(&op)) {
-                RecordGenerateMips(cmd._wrapper->_cmdBuf, pass, cmd._ctx->view(ResolveHandle(_textures, *cmd._ctx, mips->texture)));
+                RecordGenerateMips(cmd._wrapper->_cmdBuf, pass, cmd._ctx->view(ResolveHandle(_textures, *cmd._ctx, mips->texture)), shapeOf(*cmd._ctx, mips->texture).used);
             } else if (const auto* build = std::get_if<AccelerationStructureBuildOp>(&op)) {
                 const AllocatedAccelerationStructure* structure = cmd._ctx->_accelerationStructurePool.get(build->structure);
                 ASSERT_PASS(structure, pass, "builds an acceleration structure that was destroyed.");
@@ -595,11 +606,13 @@ namespace mythril {
     TextureShape RenderGraph::shapeOf(const CTX& rCtx, const GraphTexture texture) const {
         if (const auto* declared = std::get_if<DeclaredTexture>(&ResourceOf(_textures, texture).source)) {
             const GraphTextureSpec& spec = declared->spec;
+            const TextureArea area = areaOf(rCtx, spec);
             return {
                 .debugName = spec.debugName,
                 .format = spec.format,
                 .sampleCount = static_cast<uint8_t>(toVulkan(spec.samples)),
-                .dimensions = sizeOf(rCtx, spec),
+                .dimensions = area.allocated,
+                .used = area.used,
                 .numMips = spec.numMipLevels,
                 .numLayers = spec.type == TextureType::Type_Cube ? 6 * spec.numLayers : spec.numLayers,
             };
@@ -610,6 +623,7 @@ namespace mythril {
             .format = live.getFormat(),
             .sampleCount = live.getSampleCount(),
             .dimensions = live.getDimensions(),
+            .used = live.getDimensions(),
             .numMips = live.getNumMips(),
             .numLayers = live.getNumLayers(),
         };
@@ -840,8 +854,8 @@ namespace mythril {
                 outPass.colorAttachments.emplace_back(attachment_info);
 
             const uint32_t mipLevel = texDesc.baseLevel.value_or(0);
-            const uint32_t width = std::max(1u, shape.dimensions.width >> mipLevel);
-            const uint32_t height = std::max(1u, shape.dimensions.height >> mipLevel);
+            const uint32_t width = std::max(1u, shape.used.width >> mipLevel);
+            const uint32_t height = std::max(1u, shape.used.height >> mipLevel);
 
 #ifdef DEBUG
             if ((max_width != width || max_height != height) && (max_width != 0 || max_height != 0) && !_debug->hasReportedCompile)
@@ -934,7 +948,7 @@ namespace mythril {
             auto* declared = std::get_if<DeclaredTexture>(&_textures[id].source);
             if (!declared || !uses[id].has_value())
                 continue;
-            Realization wanted = InferRealization(sizeOf(rCtx, declared->spec), *uses[id], confined[id]);
+            Realization wanted = InferRealization(areaOf(rCtx, declared->spec).allocated, *uses[id], confined[id]);
             wanted.concurrent = declared->concurrent;
             ASSERT_MSG(wanted.usage != 0, "Graph texture '{}' is only touched by transfers, nothing samples, stores to or renders into it.", declared->spec.debugName);
             declared->texture = _transientPool.acquire(rCtx, KeyOf(declared->spec, wanted), declared->texture, ToTextureSpec(declared->spec, wanted));
@@ -1186,6 +1200,7 @@ namespace mythril {
         ASSERT_MSG(_debug, "RenderGraph::compile called on a moved-from graph.");
 #endif
         this->_compiledPasses.clear();
+        _compiledExtents = _extents;
         std::erase_if(_resourceTrackers, [&rCtx](const auto& entry) {
             return rCtx._texturePool.get(entry.first) == nullptr;
         });
@@ -2036,6 +2051,7 @@ namespace mythril {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_RENDERGRAPH);
         ASSERT_MSG(!rCtx._currentCommandBuffer._graph, "You cannot call RenderGraph::execute inside an execution callback!");
         ASSERT_MSG(_hasCompiled, "RenderGraph must be compiled before it can be executed!");
+        ASSERT_MSG(_extents == _compiledExtents, "setExtent or reserveExtent was called between compile and execute, call them before compile.");
 #ifdef DEBUG
         ASSERT_MSG(_debug, "RenderGraph::execute called on a moved-from graph.");
 #endif

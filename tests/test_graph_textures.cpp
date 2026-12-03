@@ -203,6 +203,51 @@ TEST_CASE("relative sizes floor each axis and never reach zero") {
     CHECK(ScaleExtent({ 1280, 720, 1 }, 0.75f) == Dimensions{ 960, 540, 1 });
 }
 
+TEST_CASE("a reserved extent keeps the allocation fixed while the used area follows the size") {
+    constexpr Dimensions kInside = { 800, 600, 1 };
+    constexpr Dimensions kCapacity = { 1920, 1080, 1 };
+    const TextureArea inside = RelativeArea(kInside, kCapacity, 1.f);
+    CHECK(inside.used == kInside);
+    CHECK(inside.allocated == kCapacity);
+
+    const TextureArea outside = RelativeArea({ 2560, 1440, 1 }, kCapacity, 1.f);
+    CHECK(outside.used == Dimensions{ 2560, 1440, 1 });
+    CHECK(outside.allocated == Dimensions{ 2560, 1440, 1 });
+
+    const TextureArea oneAxis = RelativeArea({ 800, 1200, 1 }, kCapacity, 1.f);
+    CHECK(oneAxis.allocated == Dimensions{ 1920, 1200, 1 });
+
+    const TextureArea half = RelativeArea(kInside, kCapacity, 0.5f);
+    CHECK(half.used == Dimensions{ 400, 300, 1 });
+    CHECK(half.allocated == Dimensions{ 960, 540, 1 });
+
+    const TextureArea none = RelativeArea(kInside, std::nullopt, 1.f);
+    CHECK(none.used == kInside);
+    CHECK(none.allocated == kInside);
+}
+
+TEST_CASE("the used area never exceeds the allocated area") {
+    constexpr Dimensions kSizes[] = { { 1, 1, 1 }, { 7, 333, 1 }, { 800, 600, 1 }, { 1920, 1080, 1 }, { 2560, 1440, 1 } };
+    constexpr float kScales[] = { 0.1f, 0.25f, 0.5f, 0.75f, 1.f, 2.f };
+    std::vector<std::optional<Dimensions>> capacities = { std::nullopt };
+    for (const Dimensions size: kSizes)
+        capacities.emplace_back(size);
+    size_t checked = 0;
+    for (const Dimensions size: kSizes) {
+        for (const std::optional<Dimensions>& capacity: capacities) {
+            for (const float scale: kScales) {
+                ++checked;
+                const TextureArea area = RelativeArea(size, capacity, scale);
+                CHECK(area.used == ScaleExtent(size, scale));
+                CHECK(area.used.width <= area.allocated.width);
+                CHECK(area.used.height <= area.allocated.height);
+                CHECK((capacity.has_value() || area.used == area.allocated));
+            }
+        }
+    }
+    CHECK(checked == std::size(kSizes) * (std::size(kSizes) + 1) * std::size(kScales));
+}
+
 namespace {
     AttachmentInfo Attachment(const GraphTexture texture, const VkAttachmentLoadOp loadOp, const VkAttachmentStoreOp storeOp, const std::optional<GraphTexture> resolve = std::nullopt) {
         AttachmentInfo attachment{};

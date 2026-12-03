@@ -133,6 +133,12 @@ namespace mythril {
         uint32_t _index = 0;
         friend class RenderGraph;
     };
+    struct TextureArea {
+        // what passes, copies, blits and mips cover this frame
+        Dimensions used;
+        // what GetDimensions returns in a shader
+        Dimensions allocated;
+    };
     struct RelativeSize {
         GraphExtent extent = GraphExtent::swapchain();
         float scale = 1.f;

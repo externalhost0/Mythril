@@ -81,6 +81,11 @@ namespace mythril {
         return _graph->resolve(*_ctx, *_activePass, *_activeMember, texture);
     }
 
+    TextureArea CommandBuffer::area(const GraphTexture texture) const {
+        ASSERT_MSG(_graph && _activePass && _activeMember, "CommandBuffer::area is only valid inside a render graph callback.");
+        return _graph->resolveArea(*_ctx, *_activePass, *_activeMember, texture);
+    }
+
     BufferHandle CommandBuffer::buffer(const GraphBuffer buffer) const {
         ASSERT_MSG(_graph && _activePass && _activeMember, "A GraphBuffer only resolves inside a render graph callback.");
         const BufferHandle handle = _graph->handleOf(buffer);
@@ -320,41 +325,11 @@ namespace mythril {
             this->cmdTransitionLayout(destinationHandle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         }
     }
-    void CommandBuffer::cmdBlitImageToSwapchain(TextureHandle source) {
-        const TextureHandle destination = this->_ctx->getCurrentSwapchainTexHandle();
-        ASSERT_MSG(source.valid() && destination.valid(), "Textures must be valid handles!");
-        MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
-
-        auto& sourceTex = _ctx->view(source);
-        auto& destinationTex = _ctx->view(destination);
-#ifdef DEBUG
-        // check if textures are being rendered to
-        CheckTextureRenderingUsage(sourceTex, destinationTex, "blit");
-        // check if copy could have been used instead
-        if (CheckTextureCopyInstead(sourceTex, destinationTex)) {
-            LOG_CMD_ONCE(LogType::Suggestion, "Usage of cmdBlitImage can be replaced by cmdCopyImage between src: '{}' and dest: '{}'", sourceTex.getDebugName(), destinationTex.getDebugName());
-        }
-#endif
-        ASSERT_MSG(sourceTex.getSampleCount() == VK_SAMPLE_COUNT_1_BIT, "You cannot blit a image with more than 1 samples.");
-        CheckImageLayoutAuto(source, destination, "blitting");
-        cmdBlitImageImpl(source, destination, sourceTex.getExtentAs2D(), destinationTex.getExtentAs2D());
-    }
-    void CommandBuffer::cmdCopyImageToSwapchain(TextureHandle source) {
-        const TextureHandle destination = this->_ctx->getCurrentSwapchainTexHandle();
-        ASSERT_MSG(source.valid() && destination.valid(), "Textures must be valid handles!");
-        MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
-
-        auto& sourceTex = _ctx->view(source);
-        auto& destinationTex = _ctx->view(destination);
-#ifdef DEBUG
-        CheckTextureRenderingUsage(sourceTex, destinationTex, "copy");
-#endif
-        CheckImageLayoutAuto(source, destination, "copying");
-        // needs to be same so doesnt matter if we take source or destination size
-        cmdCopyImageImpl(source, destination, _ctx->view(source).getExtentAs2D());
-    }
-
     void CommandBuffer::cmdBlitImage(TextureHandle source, TextureHandle destination) {
+        ASSERT_MSG(source.valid() && destination.valid(), "Textures must be valid handles!");
+        cmdBlitImageArea(source, destination, _ctx->view(source).getExtentAs2D(), _ctx->view(destination).getExtentAs2D());
+    }
+    void CommandBuffer::cmdBlitImageArea(TextureHandle source, TextureHandle destination, VkExtent2D srcSize, VkExtent2D dstSize) {
         ASSERT_MSG(source.valid() && destination.valid(), "Textures must be valid handles!");
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
 
@@ -370,9 +345,17 @@ namespace mythril {
 #endif
         ASSERT_MSG(sourceTex.getSampleCount() == VK_SAMPLE_COUNT_1_BIT, "You cannot blit a image with more than 1 samples.");
         CheckImageLayoutAuto(source, destination, "blitting");
-        cmdBlitImageImpl(source, destination, sourceTex.getExtentAs2D(), destinationTex.getExtentAs2D());
+        cmdBlitImageImpl(source, destination, srcSize, dstSize);
     }
     void CommandBuffer::cmdCopyImage(TextureHandle source, TextureHandle destination) {
+        ASSERT_MSG(source.valid() && destination.valid(), "Textures must be valid handles!");
+        const VkExtent2D size = _ctx->view(source).getExtentAs2D();
+        const VkExtent2D destinationSize = _ctx->view(destination).getExtentAs2D();
+        ASSERT_MSG(size.width == destinationSize.width, "The images being copied must be of the same width!");
+        ASSERT_MSG(size.height == destinationSize.height, "The images being copied must be of the same height!");
+        cmdCopyImageArea(source, destination, size);
+    }
+    void CommandBuffer::cmdCopyImageArea(TextureHandle source, TextureHandle destination, VkExtent2D size) {
         ASSERT_MSG(source.valid() && destination.valid(), "Textures must be valid handles!");
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
 
@@ -382,8 +365,7 @@ namespace mythril {
         CheckTextureRenderingUsage(sourceTex, destinationTex, "copy");
 #endif
         CheckImageLayoutAuto(source, destination, "copying");
-        // needs to be same so doesnt matter if we take source or destination size
-        cmdCopyImageImpl(source, destination, _ctx->view(source).getExtentAs2D());
+        cmdCopyImageImpl(source, destination, size);
     }
 
     void CommandBuffer::cmdPushConstants(const void* data, uint32_t size, uint32_t offset, const uint32_t alignment) {
@@ -714,8 +696,8 @@ namespace mythril {
             "The images being copied must be of the same VkFormat (source is '{}' while destination is '{}')!",
             string_VkFormat(sourceTex.getFormat()),
             string_VkFormat(destinationTex.getFormat()));
-        ASSERT_MSG(sourceTex._vkExtent.width == destinationTex._vkExtent.width, "The images being copied must be of the same width!");
-        ASSERT_MSG(sourceTex._vkExtent.height == destinationTex._vkExtent.height, "The images being copied must be of the same height!");
+        ASSERT_MSG(size.width <= sourceTex._vkExtent.width && size.width <= destinationTex._vkExtent.width, "The copied area is wider than an image!");
+        ASSERT_MSG(size.height <= sourceTex._vkExtent.height && size.height <= destinationTex._vkExtent.height, "The copied area is taller than an image!");
 
         VkImageCopy2 copyRegion = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,

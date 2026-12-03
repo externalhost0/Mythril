@@ -56,6 +56,7 @@ namespace mythril {
             _wrapper(&wrapper),
             _queue(queue) {}
         ResolvedTexture texture(GraphTexture texture) const;
+        TextureArea area(GraphTexture texture) const;
         BufferHandle buffer(GraphBuffer buffer) const;
         VkBuffer vkBuffer(GraphBuffer buffer) const;
         VkImage vkImage(GraphTexture texture) const;
@@ -109,8 +110,9 @@ namespace mythril {
         void cmdBlitImage(TextureHandle source, TextureHandle destination);
         void cmdCopyImageToBuffer(TextureHandle source, BufferHandle destination, const VkBufferImageCopy& region);
     private:
-        void cmdBlitImageToSwapchain(TextureHandle source);
-        void cmdCopyImageToSwapchain(TextureHandle source);
+        // copy and blit cover only the given area from the top left corner
+        void cmdBlitImageArea(TextureHandle source, TextureHandle destination, VkExtent2D srcSize, VkExtent2D dstSize);
+        void cmdCopyImageArea(TextureHandle source, TextureHandle destination, VkExtent2D size);
         // just repeated logic
         void cmdBindPipelineImpl(const detail::PipelineCoreData* common, VkPipelineBindPoint bindPoint);
 
@@ -171,6 +173,8 @@ namespace mythril {
         PassCmd& operator=(const PassCmd&) = delete;
 
         ResolvedTexture texture(GraphTexture texture) const { return _cmd.texture(texture); }
+        // mip 0, texels outside area.used are undefined
+        TextureArea area(GraphTexture texture) const { return _cmd.area(texture); }
 
         template<GeneratedPushStruct Struct>
         void cmdPushConstants(const Struct& value) {

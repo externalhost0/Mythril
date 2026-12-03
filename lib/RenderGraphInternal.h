@@ -86,6 +86,10 @@ namespace mythril {
         };
         return { scaled(extent.width), scaled(extent.height), 1 };
     }
+    inline TextureArea RelativeArea(const Dimensions size, const std::optional<Dimensions> capacity, const float scale) {
+        const Dimensions reserved = capacity.has_value() ? Dimensions{ std::max(size.width, capacity->width), std::max(size.height, capacity->height), 1 } : size;
+        return { ScaleExtent(size, scale), ScaleExtent(reserved, scale) };
+    }
     inline Realization InferRealization(const Dimensions dimensions, const TextureUses& uses, const bool confined) {
         TextureUsageBits usage{};
         if (uses.attachment)
@@ -188,6 +192,7 @@ namespace mythril {
         VkFormat format;
         uint8_t sampleCount;
         Dimensions dimensions;
+        Dimensions used;
         uint32_t numMips;
         uint32_t numLayers;
     };

@@ -445,6 +445,8 @@ namespace mythril {
         [[nodiscard]] GraphExtent createExtent(Dimensions dimensions);
         // textures following this extent resize at the next execute
         void setExtent(GraphExtent extent, Dimensions dimensions);
+        // textures following this extent are allocated at least this large, passes and copies still cover only the set size
+        void reserveExtent(GraphExtent extent, Dimensions capacity);
     private:
         template<typename Data, typename Cmd>
         struct BoundPass final : PassExecute {
@@ -488,15 +490,15 @@ namespace mythril {
 #endif
         void addTransferDesc(PassDesc&& desc);
 
-        Dimensions extentOf(const CTX& rCtx, GraphExtent extent) const;
-        Dimensions sizeOf(const CTX& rCtx, const GraphTextureSpec& spec) const;
+        TextureArea areaOf(const CTX& rCtx, const GraphTextureSpec& spec) const;
         ResolvedTexture resolve(const CTX& rCtx, const CompiledPass& pass, const PassMember& member, GraphTexture texture) const;
+        TextureArea resolveArea(const CTX& rCtx, const CompiledPass& pass, const PassMember& member, GraphTexture texture) const;
         void PerformBarrierTransitions(CommandBuffer& cmd, std::span<const CompiledImageBarrier> imageBarriers, std::span<const CompiledBufferBarrier> bufferBarriers);
         void realizeDeclared(CTX& rCtx, const std::vector<uint32_t>& culledOrder, const std::vector<bool>& confined);
         void RecordTransferOps(CommandBuffer& cmd, const CompiledPass& pass) const;
         void RecordReadback(CommandBuffer& cmd, const CompiledPass& pass, const ReadbackOp& op) const;
         void RecordImageUpload(CommandBuffer& cmd, const CompiledPass& pass, const ImageUploadOp& op) const;
-        static void RecordGenerateMips(VkCommandBuffer cmd, const CompiledPass& pass, const detail::AllocatedTexture& tex);
+        static void RecordGenerateMips(VkCommandBuffer cmd, const CompiledPass& pass, const detail::AllocatedTexture& tex, Dimensions used);
         TextureShape shapeOf(const CTX& rCtx, GraphTexture texture) const;
         void planResourceAccess(const CTX& rCtx, const TextureDesc& texDesc, VkImageLayout desiredLayout, const StageAccess& dstMask, CompiledPass& outPass, const PassDesc& pass, bool keepsContents) const;
         static const ImmediateCommands& ImmOf(const CTX& rCtx, QueueAffinity queue);
@@ -520,8 +522,15 @@ namespace mythril {
         std::vector<std::vector<uint32_t>> _textureProducers;
         std::vector<std::vector<uint32_t>> _bufferProducers;
         Options _options;
-        // nullopt follows the swapchain
-        std::vector<std::optional<Dimensions>> _extents{ std::nullopt };
+        struct ExtentState {
+            // nullopt follows the swapchain
+            std::optional<Dimensions> size;
+            std::optional<Dimensions> capacity;
+            bool operator==(const ExtentState&) const = default;
+        };
+        std::vector<ExtentState> _extents{ ExtentState{} };
+        // transfers and passes read the extents again while recording, so they must still match what compile allocated
+        std::vector<ExtentState> _compiledExtents;
         std::vector<PassDesc> _passDescriptions;
         std::vector<CompiledPass> _compiledPasses;
 
