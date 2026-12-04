@@ -49,8 +49,6 @@ namespace mythril {
         // case-insensitive substring of the device name, falls back to default selection if nothing matches
         const char* preferredDeviceName = nullptr;
         bool preferDiscrete = true;
-        // loader entry point from the windowing library (e.g. SDL_Vulkan_GetVkGetInstanceProcAddr) so both share one loader, null makes volk load its own
-        PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
         // implement this later
         // bool enableHeadless = false;
         // instance extension names

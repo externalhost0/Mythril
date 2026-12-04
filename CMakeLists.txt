@@ -244,13 +244,19 @@ target_compile_definitions(mythril PUBLIC
 
 target_link_libraries(mythril
         PUBLIC
-        Vulkan::Vulkan
+        Vulkan::Headers
         volk::volk
         PRIVATE
         mythril-spirv
         fmt::fmt
         GPUOpen::VulkanMemoryAllocator
 )
+
+# volk loads the loader at runtime, the run path lets it find the SDK's copy
+if(APPLE)
+    get_filename_component(VULKAN_LOADER_DIR "${Vulkan_LIBRARY}" DIRECTORY)
+    target_link_options(mythril INTERFACE "LINKER:-rpath,${VULKAN_LOADER_DIR}")
+endif()
 
 # platform-specific linking
 if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

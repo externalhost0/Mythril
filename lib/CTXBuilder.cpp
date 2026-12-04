@@ -806,12 +806,8 @@ namespace mythril {
     CtxPtr CTXBuilder::build() {
         MYTH_PROFILER_ZONE_COLOR("CTXBuilder::build", MYTH_PROFILER_COLOR_CREATE);
 
-        if (this->_vulkanCfg.getInstanceProcAddr) {
-            volkInitializeCustom(this->_vulkanCfg.getInstanceProcAddr);
-        } else {
-            const VkResult volk_result = volkInitialize();
-            ASSERT_MSG(volk_result == VK_SUCCESS, "Volk failed to initialize!");
-        }
+        const VkResult volk_result = volkInitialize();
+        ASSERT_MSG(volk_result == VK_SUCCESS, "Volk failed to initialize!");
         // if we resolve headless automatically
         const bool hasSurface = static_cast<bool>(this->_surfaceSpec.createFunc);
 
