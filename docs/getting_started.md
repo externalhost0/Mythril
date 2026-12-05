@@ -538,16 +538,9 @@ graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
 `update` and `upload` accept a span, any contiguous range or a single trivially copyable value, and the bytes are copied into the graph during setup so your data doesn't need to outlive the call. 
 There is also a three argument `addTransferPass(name, setup, execute)` whose execute gets a `TransferCmd` and runs after the pass's ops, for raw transfer commands through `vk()`.
 
-## Options & Debugging
+## Debugging
 
-`graph.setOptions()` turns graph features on and off, which is mostly useful for debugging:
-- `cull` (default on): drop passes whose output nothing uses.
-- `merge` (default on): merge graphics passes that can share one rendering scope.
-- `async` (default on): allow `async()` passes onto other queues.
-- `fullBarriers` (default off): an `ALL_COMMANDS` barrier between every pass.
-- `declaredOrder` (default off): schedule in the order you added passes.
-
-After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones), or `graph.dump()` which returns a graphviz graph of passes, the resource versions between them, barriers and queues. `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group.
+After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones). `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group.
 
 ## External Sync
 

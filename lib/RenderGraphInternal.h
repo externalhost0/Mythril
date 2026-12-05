@@ -495,7 +495,7 @@ namespace mythril {
     };
     // list scheduling, tryJoin(group, candidate) merges candidate into the open group and returns true, or leaves both untouched
     template<typename TryJoin>
-    ScheduleResult SchedulePasses(const std::span<const ScheduleNode> nodes, const bool declaredOrder, const bool merge, TryJoin&& tryJoin) {
+    ScheduleResult SchedulePasses(const std::span<const ScheduleNode> nodes, TryJoin&& tryJoin) {
         ScheduleResult result;
         std::vector<uint32_t> group;
         const auto close = [&] {
@@ -503,24 +503,6 @@ namespace mythril {
                 result.groups.push_back(std::move(group));
             group.clear();
         };
-        if (declaredOrder) {
-            for (uint32_t i = 0; i < nodes.size(); ++i) {
-                if (std::ranges::any_of(nodes[i].predecessors, [i](const uint32_t pred) {
-                        return pred > i;
-                    })) {
-                    result.blocked.push_back(i);
-                    return result;
-                }
-                if (!group.empty() && merge && tryJoin(std::span<const uint32_t>(group), i)) {
-                    group.push_back(i);
-                    continue;
-                }
-                close();
-                group.push_back(i);
-            }
-            close();
-            return result;
-        }
         std::vector<uint32_t> waiting(nodes.size());
         std::vector<std::vector<uint32_t>> successors(nodes.size());
         for (uint32_t i = 0; i < nodes.size(); ++i) {
@@ -545,7 +527,7 @@ namespace mythril {
         size_t scheduled = 0;
         while (scheduled < nodes.size()) {
             bool joined = false;
-            if (!group.empty() && merge) {
+            if (!group.empty()) {
                 for (size_t r = 0; r < ready.size(); ++r) {
                     if (tryJoin(std::span<const uint32_t>(group), ready[r])) {
                         group.push_back(take(r));

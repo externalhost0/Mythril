@@ -16,18 +16,6 @@ namespace mythril {
         const auto isNew = [&](const std::string& key) {
             return findings.insert(key).second && !_debug->findings.contains(key);
         };
-        {
-            constexpr Options kDefaults{};
-            const auto option = [&](const char* name, const bool value, const bool fallback) {
-                if (value != fallback && isNew(std::string("option ") + name))
-                    LOG_SYSTEM_NOSOURCE(LogType::Warning, "RenderGraph option '{}' is {}, its default is {}. Options are for bisecting and A/B only.", name, value, fallback);
-            };
-            option("cull", _options.cull, kDefaults.cull);
-            option("merge", _options.merge, kDefaults.merge);
-            option("async", _options.async, kDefaults.async);
-            option("fullBarriers", _options.fullBarriers, kDefaults.fullBarriers);
-            option("declaredOrder", _options.declaredOrder, kDefaults.declaredOrder);
-        }
         std::vector<bool> kept(_passDescriptions.size(), false);
         for (const uint32_t pass_idx: culled_order)
             kept[pass_idx] = true;

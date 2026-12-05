@@ -339,16 +339,6 @@ namespace mythril {
     };
     class RenderGraph {
     public:
-        // really dont worry about these you wont need them, purely debugging
-        struct Options {
-            bool cull = true;
-            bool merge = true;
-            bool async = true;
-            // an ALL_COMMANDS barrier between every pass
-            bool fullBarriers = false;
-            bool declaredOrder = false;
-            bool operator==(const Options&) const = default;
-        };
         explicit RenderGraph(CTX& rCtx);
         ~RenderGraph();
         RenderGraph(const RenderGraph&) = delete;
@@ -410,13 +400,8 @@ namespace mythril {
         // non-owning like importBufferEXT, its storage and scratch buffers become graph buffers
         [[nodiscard]] GraphAccelerationStructure importAccelerationStructure(const AccelerationStructure& structure);
 
-        void setOptions(const Options& options) { _options = options; }
-        const Options& getOptions() const { return _options; }
-
         // the last compile in record order, then its culled passes, kept across reset()
         [[nodiscard]] std::span<const ScheduledPass> schedule() const { return _scheduleView; }
-        // graphviz of the last compile with passes, versions, planned barriers and queues, valid until reset()
-        [[nodiscard]] std::string dump() const;
 
         [[nodiscard]] GraphExtent createExtent(Dimensions dimensions);
         // textures following this extent resize at the next execute
@@ -496,7 +481,6 @@ namespace mythril {
         std::vector<std::vector<uint32_t>> _textureProducers;
         std::vector<std::vector<uint32_t>> _bufferProducers;
         CTX* _pCtx;
-        Options _options;
         struct ExtentState {
             // nullopt follows the swapchain
             std::optional<Dimensions> size;

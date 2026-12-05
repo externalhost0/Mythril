@@ -16,7 +16,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <fstream>
 #include <queue>
 #include <ranges>
 
@@ -1184,7 +1183,7 @@ namespace mythril {
         const PassEdges edges = BuildPassEdges(passUses, _textures.size(), _buffers.size());
         std::vector<uint32_t> declaration_order(this->_passDescriptions.size());
         std::iota(declaration_order.begin(), declaration_order.end(), 0u);
-        const std::vector<uint32_t> culled_order = _options.cull ? cull_unused_passes(declaration_order, edges.data, _passDescriptions, _textures) : declaration_order;
+        const std::vector<uint32_t> culled_order = cull_unused_passes(declaration_order, edges.data, _passDescriptions, _textures);
 #ifdef DEBUG
         std::unordered_set<std::string> findings;
         const auto isNew = [&](const std::string& key) {
@@ -1193,15 +1192,12 @@ namespace mythril {
         reportDeclarations(rCtx, culled_order, passUses, findings);
 #endif
 
-        const auto usable = [&](const std::unique_ptr<ImmediateCommands>& imm) {
-            return imm && _options.async;
-        };
         const AsyncQueues available{
-            .compute = usable(rCtx._immAsyncCompute),
-            .transfer = usable(rCtx._immAsyncTransfer),
+            .compute = rCtx._immAsyncCompute != nullptr,
+            .transfer = rCtx._immAsyncTransfer != nullptr,
         };
 #ifdef DEBUG
-        const bool logRouting = !_debug->hasReportedCompile && _options.async;
+        const bool logRouting = !_debug->hasReportedCompile;
 #endif
         const auto queueOf = [&](const PassDesc& pass) {
             const QueueNeed need = QueueNeedOf(pass, _textures);
@@ -1266,7 +1262,7 @@ namespace mythril {
                     nodes[node].readsAsync = true;
             }
         }
-        const ScheduleResult scheduled = SchedulePasses(std::span<const ScheduleNode>(nodes), _options.declaredOrder, _options.merge, [&](const std::span<const uint32_t> group, const uint32_t candidate) {
+        const ScheduleResult scheduled = SchedulePasses(std::span<const ScheduleNode>(nodes), [&](const std::span<const uint32_t> group, const uint32_t candidate) {
             return TryMergeInto(records[group.front()], records[candidate]);
         });
         ASSERT_MSG(scheduled.blocked.empty(), "RenderGraph could not schedule every pass, but every edge points to an earlier declared pass, so this is a RenderGraph bug.");
@@ -1278,7 +1274,7 @@ namespace mythril {
         this->_compiledPasses.reserve(scheduled.groups.size());
 #ifdef DEBUG
         _debug->depthBlockedMerges.clear();
-        for (size_t g = 0; g + 1 < scheduled.groups.size() && _options.merge; ++g) {
+        for (size_t g = 0; g + 1 < scheduled.groups.size(); ++g) {
             const CompilingPass& group = records[scheduled.groups[g].front()];
             const CompilingPass& next = records[scheduled.groups[g + 1].front()];
             const bool sharesAttachment = std::ranges::any_of(next.use.attachments, [&](const GraphTexture texture) {
@@ -1925,83 +1921,6 @@ namespace mythril {
             buffer.external.reset();
     }
 
-    std::string RenderGraph::dump() const {
-        ASSERT_MSG(_hasCompiled, "RenderGraph::dump needs a compile since the last reset.");
-        constexpr std::array<const char*, kQueueCount> kQueueNames{ "main", "async compute", "async transfer" };
-        const auto escape = [](const std::string_view text) {
-            std::string out;
-            for (const char c: text) {
-                if (c == '"' || c == '\\')
-                    out += '\\';
-                out += c;
-            }
-            return out;
-        };
-        const auto bufferName = [&](const BufferHandle handle) -> std::string_view {
-            const auto it = std::ranges::find(_buffers, handle, &GraphBufferResource::handle);
-            return it == _buffers.end() ? "buffer" : std::string_view(it->debugName);
-        };
-        constexpr uint32_t kCulled = UINT32_MAX;
-        std::vector<uint32_t> descToCompiled(_passDescriptions.size(), kCulled);
-        for (uint32_t compiled_idx = 0; compiled_idx < _compiledPasses.size(); ++compiled_idx) {
-            for (const uint32_t pass_idx: _compiledPasses[compiled_idx].descIndices)
-                descToCompiled[pass_idx] = compiled_idx;
-        }
-        const auto nodeOf = [&](const uint32_t pass_idx) {
-            return descToCompiled[pass_idx] == kCulled ? std::format("culled{}", pass_idx) : std::format("pass{}", descToCompiled[pass_idx]);
-        };
-
-        std::string out = "digraph RenderGraph {\n\trankdir=LR;\n\tnode [shape=box, fontname=\"monospace\", fontsize=10];\n\tedge [fontname=\"monospace\", fontsize=9];\n";
-        for (size_t q = 0; q < kQueueCount; ++q) {
-            std::string nodes;
-            for (uint32_t compiled_idx = 0; compiled_idx < _compiledPasses.size(); ++compiled_idx) {
-                const CompiledPass& pass = _compiledPasses[compiled_idx];
-                if (static_cast<size_t>(pass.queue) != q)
-                    continue;
-                std::string label = std::format("#{} {}  (batch {})\\l", compiled_idx, escape(pass.name), pass.batch);
-                if (pass.descIndices.size() > 1) {
-                    for (const uint32_t pass_idx: pass.descIndices)
-                        label += std::format("  + {}\\l", escape(_passDescriptions[pass_idx].name));
-                }
-                for (const CompiledImageBarrier& barrier: pass.imageBarriers)
-                    label += std::format("  '{}' -> {}\\l", escape(nameOf(barrier.resource)), string_VkImageLayout(barrier.dstLayout));
-                for (const CompiledBufferBarrier& barrier: pass.bufferBarriers)
-                    label += std::format("  '{}' {}\\l", escape(bufferName(barrier.handle)), string_VkPipelineStageFlags2(barrier.dstMask.stage));
-                for (const CompiledImageBarrier& barrier: pass.exitBarriers)
-                    label += std::format("  exit '{}' -> {}\\l", escape(nameOf(barrier.resource)), string_VkImageLayout(barrier.dstLayout));
-                nodes += std::format("\t\tpass{} [label=\"{}\"];\n", compiled_idx, label);
-            }
-            if (!nodes.empty())
-                out += std::format("\tsubgraph cluster_{} {{\n\t\tlabel=\"{}\";\n{}\t}}\n", q, kQueueNames[q], nodes);
-        }
-        for (uint32_t pass_idx = 0; pass_idx < _passDescriptions.size(); ++pass_idx) {
-            if (descToCompiled[pass_idx] == kCulled)
-                out += std::format("\tculled{} [label=\"{} (culled)\", style=dashed, color=gray, fontcolor=gray];\n", pass_idx, escape(_passDescriptions[pass_idx].name));
-        }
-        std::unordered_set<std::string> edges;
-        for (uint32_t pass_idx = 0; pass_idx < _passDescriptions.size(); ++pass_idx) {
-            const PassUses uses = UsesOf(_passDescriptions[pass_idx]);
-            const auto edge = [&](const std::vector<std::vector<uint32_t>>& producers, const ResourceUse& use, const std::string_view name) {
-                if (use.version == 0 || use.id >= producers.size() || use.version > producers[use.id].size())
-                    return;
-                const uint32_t producer = producers[use.id][use.version - 1];
-                const std::string from = nodeOf(producer), to = nodeOf(pass_idx);
-                if (from != to)
-                    edges.insert(std::format("\t{} -> {} [label=\"{} v{}\"];\n", from, to, escape(name), use.version));
-            };
-            for (const ResourceUse& use: uses.textures)
-                edge(_textureProducers, use, nameOf(GraphTextureAccess::make(use.id)));
-            for (const ResourceUse& use: uses.buffers)
-                edge(_bufferProducers, use, _buffers[use.id].debugName);
-        }
-        std::vector<std::string> sorted(edges.begin(), edges.end());
-        std::ranges::sort(sorted);
-        for (const std::string& line: sorted)
-            out += line;
-        out += "}\n";
-        return out;
-    }
-
     SubmitHandle RenderGraph::execute(const QueryPoolHandle timestamps, const uint32_t firstQuery) {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_RENDERGRAPH);
         CTX& rCtx = *_pCtx;
@@ -2092,21 +2011,6 @@ namespace mythril {
             for (const uint32_t e: pass.externalEntries)
                 recordExternalEntry(cmd, *imms[q], _externals[e]);
             const bool isGraphics = pass.type == PassDesc::Type::Graphics;
-            if (_options.fullBarriers) {
-                constexpr VkMemoryBarrier2 kFull = {
-                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                    .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                    .srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                    .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                    .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                };
-                const VkDependencyInfo full = {
-                    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                    .memoryBarrierCount = 1,
-                    .pMemoryBarriers = &kFull,
-                };
-                vkCmdPipelineBarrier2(cmd._wrapper->_cmdBuf, &full);
-            }
             // perform batched vkCmdPipelineBarrier
             PerformBarrierTransitions(cmd, pass.imageBarriers, pass.bufferBarriers);
             // keep GPU zones per pass, timestamps inside a render pass split Metal encoders on MoltenVK

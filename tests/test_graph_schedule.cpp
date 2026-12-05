@@ -105,14 +105,14 @@ TEST_CASE("the scheduler keeps a merge chain whole in every declaration order") 
         const auto tryJoin = [&](const std::span<const uint32_t> group, const uint32_t candidate) {
             return nodes[group.front()].renders && nodes[candidate].renders;
         };
-        const ScheduleResult result = SchedulePasses(std::span<const ScheduleNode>(nodes), false, true, tryJoin);
+        const ScheduleResult result = SchedulePasses(std::span<const ScheduleNode>(nodes), tryJoin);
         const Picked picked = Flatten(result, kCount);
         CHECK(result.blocked.empty());
         CHECK(IsTopological(nodes, picked));
         CHECK(result.groups.size() == 2);
         CHECK(picked.groupOf[label[Upload]] == 0);
         CHECK(picked.groupOf[label[Sky]] == picked.groupOf[label[Particles]]);
-        CHECK(SchedulePasses(std::span<const ScheduleNode>(nodes), false, true, tryJoin).groups == result.groups);
+        CHECK(SchedulePasses(std::span<const ScheduleNode>(nodes), tryJoin).groups == result.groups);
         ++orders;
     } while (std::ranges::next_permutation(label).found);
     CHECK(orders == 120);
@@ -126,25 +126,24 @@ TEST_CASE("the scheduler starts async work first and runs its consumers last") {
     const auto never = [](std::span<const uint32_t>, uint32_t) {
         return false;
     };
-    const ScheduleResult result = SchedulePasses(std::span<const ScheduleNode>(nodes), false, true, never);
+    const ScheduleResult result = SchedulePasses(std::span<const ScheduleNode>(nodes), never);
     CHECK(Flatten(result, nodes.size()).order == std::vector<uint32_t>{ 1, 0, 3, 2 });
 }
 
-TEST_CASE("the scheduler reports cycles and declared order violations instead of dropping passes") {
+TEST_CASE("the scheduler reports cycles instead of dropping passes") {
     const auto never = [](std::span<const uint32_t>, uint32_t) {
         return false;
     };
     std::vector<ScheduleNode> cycle(3);
     cycle[0].predecessors = { 2 };
     cycle[2].predecessors = { 0 };
-    const ScheduleResult cyclic = SchedulePasses(std::span<const ScheduleNode>(cycle), false, true, never);
+    const ScheduleResult cyclic = SchedulePasses(std::span<const ScheduleNode>(cycle), never);
     CHECK(cyclic.blocked == std::vector<uint32_t>{ 0, 2 });
     CHECK(Flatten(cyclic, cycle.size()).order == std::vector<uint32_t>{ 1 });
 
     std::vector<ScheduleNode> backwards(2);
     backwards[0].predecessors = { 1 };
-    CHECK(SchedulePasses(std::span<const ScheduleNode>(backwards), true, true, never).blocked == std::vector<uint32_t>{ 0 });
-    CHECK(SchedulePasses(std::span<const ScheduleNode>(backwards), false, true, never).blocked.empty());
+    CHECK(SchedulePasses(std::span<const ScheduleNode>(backwards), never).blocked.empty());
 }
 
 TEST_CASE("async picks its queue from the pass kind and falls back to main") {
