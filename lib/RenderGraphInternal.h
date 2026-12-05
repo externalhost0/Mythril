@@ -368,6 +368,7 @@ namespace mythril {
                access == BufferAccess::AccelerationStructureScratch;
     }
     inline constexpr const char* kDepthOnOneBlocker = "a depth attachment on only one of them";
+    inline constexpr const char* kMemberHazardBlocker = "one reads or writes what the other writes outside its attachments";
     inline bool IsStructureAccess(const BufferAccess access) {
         return access == BufferAccess::AccelerationStructureRead || access == BufferAccess::AccelerationStructureBuildInput || access == BufferAccess::AccelerationStructureBuildRead ||
                access == BufferAccess::AccelerationStructureBuildWrite || access == BufferAccess::AccelerationStructureScratch;

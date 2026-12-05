@@ -1033,6 +1033,8 @@ namespace mythril {
         const bool hasAttachments = !group.colorAttachments.empty() || group.depthAttachment.has_value();
         if (!hasAttachments || group.type != PassDesc::Type::Graphics || next.type != group.type)
             return "not two graphics passes with attachments";
+        if (HasMemberHazard(groupRecord.use, nextRecord.use))
+            return kMemberHazardBlocker;
         if (next.queue != group.queue)
             return "a different queue";
         if (group.inOrderBarrier || next.inOrderBarrier)
@@ -1055,8 +1057,6 @@ namespace mythril {
             if (const char* blocker = AttachmentBlocker(*group.depthAttachment, *next.depthAttachment))
                 return blocker;
         }
-        if (HasMemberHazard(groupRecord.use, nextRecord.use))
-            return "one reads or writes what the other writes outside its attachments";
         for (const CompiledImageBarrier& request: next.imageBarriers) {
             const auto it = std::ranges::find_if(group.imageBarriers, [&](const CompiledImageBarrier& existing) {
                 return existing.resource == request.resource;
@@ -1334,7 +1334,7 @@ namespace mythril {
             const char* blocker = MergeBlocker(group, next);
             if (blocker == kDepthOnOneBlocker)
                 _debug->depthBlockedMerges.push_back(static_cast<uint32_t>(g));
-            else if (blocker && isNew("merge blocked " + group.pass.name + " " + next.pass.name))
+            else if (blocker && blocker != kMemberHazardBlocker && isNew("merge blocked " + group.pass.name + " " + next.pass.name))
                 LOG_PASS(LogType::Suggestion, next.pass, "Runs right after '{}' and shares an attachment with it, but cannot share its rendering scope because of {}.", group.pass.name, blocker);
         }
 #endif
