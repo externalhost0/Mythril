@@ -357,19 +357,19 @@ const mythril::GraphAccelerationStructure rgBlas = graph.importAccelerationStruc
 const mythril::GraphAccelerationStructure rgTlas = graph.importAccelerationStructure(tlas);
 
 // each frame
-mythril::GraphAccelerationStructure blasBuilt = rgBlas;
-mythril::GraphAccelerationStructure tlasBuilt = rgTlas;
-graph.addTransferPass("build acceleration structures", [&](mythril::TransferBuilder& b) {
-    blasBuilt = b.refit(blasBuilt, std::array{rgVertices, rgIndices});
-    tlasBuilt = b.build(tlasBuilt, std::array{rgInstances}, std::array{blasBuilt});
+graph.addTransferPass("refit blas", [&](mythril::TransferBuilder& b) {
+    b.refit(rgBlas, std::array{rgVertices, rgIndices});
+});
+graph.addTransferPass("build tlas", [&](mythril::TransferBuilder& b) {
+    b.build(rgTlas, std::array{rgInstances}, std::array{rgBlas});
 });
 graph.addRayTracingPass<TracePass>("trace", [&](mythril::RayTracingPassBuilder& b, TracePass& d) {
-    b.dependency(tlasBuilt);
+    b.dependency(rgTlas);
     // ...
 }, /* execute */);
 ```
 
-- `build(structure, inputs, instanced)` and `refit(...)` return the next version of the structure, like any other write. `inputs` are all the buffers the structure was created from. For a TLAS, `instanced` names each BLAS that its instances point to, and a pass that reads the TLAS also reads those BLASes.
+- `build(structure, inputs, instanced)` and `refit(...)` write the structure, like any other write. `inputs` are all the buffers the structure was created from. For a TLAS, `instanced` names each BLAS that its instances point to, and a pass that reads the TLAS also reads those BLASes.
 - `refit` keeps the topology and only moves the geometry. The structure needs `VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR` in its `buildFlags`.
 - A pass that traces rays reads the structure with `b.dependency(structure)`.
 - A pass that builds or refits never runs on the transfer queue, because the transfer queue cannot build acceleration structures. With `async()` it runs on async compute, and otherwise on the main queue.
@@ -388,35 +388,35 @@ Create one `RenderGraph` and tell it which resources it works with, once, outsid
 Most resources are only used by passes, so let the graph create and own them:
 - `graph.createTexture(spec)` makes a texture whose contents only live for one frame, like render targets. You only give it what the graph can't infer (size, format, samples, mips, layers), usage and storage come from the passes that use it. `size` is either fixed `Dimensions` or a `RelativeSize`, which follows the swapchain by default or an extent from `graph.createExtent()` that you resize with `graph.setExtent()`. The first pass of each frame sees undefined contents, and the graph may reuse the memory.
   - A game that zooms or scales its resolution can call `graph.reserveExtent(extent, capacity)` (also valid on `GraphExtent::swapchain()`) so the textures following that extent are allocated once at the capacity, while passes, copies, blits and mips cover only the set size from the top left corner. `cmd.area(texture)` returns the `used` and `allocated` sizes inside `execute`. Texels outside the used area are undefined, so clamp the UV when sampling linearly near its edge.
-- `graph.createPersistentTexture(*ctx, spec)` makes a texture that keeps its contents across frames, for example a shadow map you only re-render when its light moves, or last frame's luminance. It is created immediately with a fixed `dimension` and optional `initialData`, and its usage covers every access its format supports.
-- `graph.createBuffer(*ctx, spec)` makes a device local buffer that keeps its contents across frames. It is created immediately, `size` and `initialData` work like `CTX::createBuffer()` (a `size` of 0 takes the size of `initialData`), and it can be used as a storage, index or indirect buffer.
+- `graph.createPersistentTexture(spec)` makes a texture that keeps its contents across frames, for example a shadow map you only re-render when its light moves, or last frame's luminance. It is created immediately with a fixed `dimension` and optional `initialData`, and its usage covers every access its format supports.
+- `graph.createBuffer(spec)` makes a device local buffer that keeps its contents across frames. It is created immediately, `size` and `initialData` work like `CTX::createBuffer()` (a `size` of 0 takes the size of `initialData`), and it can be used as a storage, index or indirect buffer.
 
 For resources something outside the graph creates or owns (a mesh loader, acceleration structure inputs, a buffer you read back on the CPU, a resource shared by more than one graph), import them instead:
-- `graph.importTexture(texture)` hands the graph a texture you created and keep alive. Importing the same texture twice returns the same id.
-- `graph.importBuffer(buffer)` does the same for buffers. Every buffer a pass touches must be created by the graph or imported, so the graph can place its barriers.
+- `graph.importTextureEXT(texture)` hands the graph a texture you created and keep alive. Importing the same texture twice returns the same id.
+- `graph.importBufferEXT(buffer)` does the same for buffers. Every buffer a pass touches must be created by the graph or imported, so the graph can place its barriers.
 
 The rest:
 - `graph.backBuffer()` is the swapchain image, returns whichever one is current when the graph records.
 - `graph.exportBuffer(buffer)` and `graph.exportTexture(texture)` return the real handle for code outside the graph, the graph still owns it. `exportTexture` only works on persistent and imported textures, since a `createTexture` texture can change at every compile. Inside a pass, use `b.gpuAddress()` and `cmd.texture()` instead.
 
 ```cpp
-mythril::RenderGraph graph;
+mythril::RenderGraph graph(*ctx);
 const mythril::GraphTexture rgColor = graph.createTexture({
     .size = mythril::RelativeSize{},
     .format = VK_FORMAT_R8G8B8A8_UNORM,
     .debugName = "Color Texture"
 });
-const mythril::GraphTexture rgShadow = graph.createPersistentTexture(*ctx, {
+const mythril::GraphTexture rgShadow = graph.createPersistentTexture({
     .dimension = {512, 512, 1},
     .type = mythril::TextureType::Type_Cube,
     .format = VK_FORMAT_D32_SFLOAT,
     .debugName = "Point Shadow"
 });
-const mythril::GraphBuffer rgVertices = graph.createBuffer(*ctx, {
+const mythril::GraphBuffer rgVertices = graph.createBuffer({
     .initialData = vertices,
     .debugName = "Vertex Buffer"
 });
-const mythril::GraphBuffer rgIndices = graph.createBuffer(*ctx, {
+const mythril::GraphBuffer rgIndices = graph.createBuffer({
     .initialData = indices,
     .debugName = "Index Buffer"
 });
@@ -430,8 +430,8 @@ The graph is rebuilt every frame. All the CPU work of figuring out barriers, ord
 while (!quit) {
     graph.reset();     // drops last frame's passes but keeps resources
     buildGraph();      // your add*Pass calls
-    graph.compile(*ctx);
-    graph.execute(*ctx);
+    graph.compile();
+    graph.execute();
 }
 ```
 
@@ -454,9 +454,8 @@ struct MainPass {
     mythril::DeviceAddress vertices;
 };
 
-mythril::GraphTexture color = rgColor;
 graph.addGraphicsPass<MainPass>("main", [&](mythril::GraphicsPassBuilder& b, MainPass& d) {
-    b.attachment(color, {
+    b.attachment(rgColor, {
         .clearValue = mythril::ClearValue::color(0.2f, 0.2f, 0.2f, 1.f),
         .loadOp = mythril::LoadOp::CLEAR,
         .storeOp = mythril::StoreOp::STORE
@@ -493,14 +492,18 @@ The pass types are:
 
 Each `XxxCmd` only exposes the commands that are valid for its pass, so you can't for example draw inside a compute pass. They all share `texture(GraphTexture)` to get the real handle and dimensions of a graph texture, plus `vk()`, `vkImage()` and `vkBuffer()` if you need raw Vulkan objects (experimental).
 
-### Versions
+### Declaration order
 
-A `GraphTexture` or `GraphBuffer` is one *version* of a resource. Any write (an attachment, a write dependency, a transfer op) produces the next version, and later passes should use that version. This is how the graph knows the order your passes depend on each other. Reads return the version they name.
+A `GraphTexture`, `GraphBuffer` or `GraphAccelerationStructure` names a resource, not a moment in the frame. Create it once and pass it to every pass that uses it, every frame.
 
-`attachment(texture, options)` takes the texture by reference and updates it in place to the version the pass writes, so later passes can use `color` directly. `attachment(texture, resolve, options)` does the same for an MSAA texture and its resolve target, and updates both. The texture must be a non-const `GraphTexture`, copy a const handle into a local first.
+The order in which you declare passes is how the graph knows the order they depend on each other. For each resource, a pass that reads it sees the most recent write declared before it, and a pass that writes it goes after every earlier reader and writer. Inside one pass, everything sees the contents from before that pass, so a pass that reads and writes the same texture (a blend onto an existing target) works. Passes that share no resource can still run in any order, and the graph reorders them to merge passes and batch barriers.
+
+So declare the pass that writes a resource before the passes that read it. If a reader comes first, it reads last frame's contents (or undefined contents for a texture from `createTexture`), and nothing asserts. In debug builds the graph warns when a pass reads a `createTexture` texture that no earlier pass wrote this frame.
+
+`attachment(texture, options)` declares a texture as a color or depth attachment, and `attachment(texture, resolve, options)` declares an MSAA texture and its resolve target.
 
 Dependencies take a `TextureAccess` (`Sampled`, `StorageRead`, `StorageWrite`, `StorageReadWrite`, `TransferRead`, `TransferWrite`) or a `BufferAccess` (`ShaderRead`, `ShaderWrite`, `ShaderReadWrite`, `IndexRead`, `IndirectRead`, `TransferRead`, `TransferWrite`). 
-You can also pass a span of textures to declare many at once, a mutable span is written in place and a const span will only allows reads.
+You can also pass a span of textures to declare many at once with the same access.
 
 ### Pass Options
 
@@ -517,10 +520,10 @@ These can called on the builder during the setup phase:
 
 ```cpp
 graph.addTransferPass("per_frame_uploads", [&](mythril::TransferBuilder& b) {
-    rgFrameData = b.update(rgFrameData, frameData);
+    b.update(rgFrameData, frameData);
 });
 graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-    b.blit(color, graph.backBuffer());
+    b.blit(rgColor, graph.backBuffer());
 });
 ```
 
@@ -542,9 +545,9 @@ There is also a three argument `addTransferPass(name, setup, execute)` whose exe
 - `merge` (default on): merge graphics passes that can share one rendering scope.
 - `async` (default on): allow `async()` passes onto other queues.
 - `fullBarriers` (default off): an `ALL_COMMANDS` barrier between every pass.
-- `declaredOrder` (default off): schedule in the order you added passes and assert when that order breaks a dependency.
+- `declaredOrder` (default off): schedule in the order you added passes.
 
-After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones), or `graph.dump()` which returns a graphviz graph of passes, versions, barriers and queues. `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group.
+After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones), or `graph.dump()` which returns a graphviz graph of passes, the resource versions between them, barriers and queues. `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group.
 
 ## External Sync
 
@@ -575,7 +578,7 @@ while (!quit) {
     };
 
     graph.reset();
-    const mythril::GraphTexture rgVideo = graph.importTexture(videoFrame, videoAccess);
+    const mythril::GraphTexture rgVideo = graph.importTextureEXT(videoFrame, videoAccess);
 
     graph.addGraphicsPass<VideoPass>("draw_video", [&](mythril::GraphicsPassBuilder& b, VideoPass& d) {
         mythril::GraphTexture backBuffer = graph.backBuffer();
@@ -588,8 +591,8 @@ while (!quit) {
         // push video's index and draw a fullscreen quad
     });
 
-    graph.compile(*ctx);
-    graph.execute(*ctx);
+    graph.compile();
+    graph.execute();
 }
 ```
 

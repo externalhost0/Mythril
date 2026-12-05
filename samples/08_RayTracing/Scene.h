@@ -194,11 +194,10 @@ inline Scene createScene(mythril::CTX& ctx) {
     return scene;
 }
 
-// every buffer the geometry table points at, with this frame's bent tree vertices
-inline std::array<mythril::GraphBuffer, 4 + 2 * kTreeCount> GeometryBuffers(const SceneGraphResources& rg, const std::array<mythril::GraphBuffer, kTreeCount>& bent) {
+inline std::array<mythril::GraphBuffer, 4 + 2 * kTreeCount> GeometryBuffers(const SceneGraphResources& rg) {
     std::array<mythril::GraphBuffer, 4 + 2 * kTreeCount> buffers = { rg.groundVertices, rg.groundIndices, rg.leafVertices, rg.leafIndices };
     for (uint32_t i = 0; i < kTreeCount; i++) {
-        buffers[4 + 2 * i] = bent[i];
+        buffers[4 + 2 * i] = rg.treeBent[i];
         buffers[5 + 2 * i] = rg.treeIndices[i];
     }
     return buffers;
@@ -206,21 +205,21 @@ inline std::array<mythril::GraphBuffer, 4 + 2 * kTreeCount> GeometryBuffers(cons
 
 inline SceneGraphResources importScene(mythril::RenderGraph& graph, const Scene& scene) {
     SceneGraphResources rg = {
-        .geometries = graph.importBuffer(scene.geometries),
-        .instances = graph.importBuffer(scene.instances),
-        .bounds = graph.importBuffer(scene.bounds),
-        .groundVertices = graph.importBuffer(scene.ground.vertices),
-        .groundIndices = graph.importBuffer(scene.ground.indices),
-        .leafVertices = graph.importBuffer(scene.leaf.vertices),
-        .leafIndices = graph.importBuffer(scene.leaf.indices),
+        .geometries = graph.importBufferEXT(scene.geometries),
+        .instances = graph.importBufferEXT(scene.instances),
+        .bounds = graph.importBufferEXT(scene.bounds),
+        .groundVertices = graph.importBufferEXT(scene.ground.vertices),
+        .groundIndices = graph.importBufferEXT(scene.ground.indices),
+        .leafVertices = graph.importBufferEXT(scene.leaf.vertices),
+        .leafIndices = graph.importBufferEXT(scene.leaf.indices),
         .groundBlas = graph.importAccelerationStructure(scene.ground.blas),
         .leafBlas = graph.importAccelerationStructure(scene.leaf.blas),
         .tlas = graph.importAccelerationStructure(scene.tlas),
     };
     for (uint32_t i = 0; i < kTreeCount; i++) {
-        rg.treeRest[i] = graph.importBuffer(scene.trees[i].rest);
-        rg.treeBent[i] = graph.importBuffer(scene.trees[i].bent.vertices);
-        rg.treeIndices[i] = graph.importBuffer(scene.trees[i].bent.indices);
+        rg.treeRest[i] = graph.importBufferEXT(scene.trees[i].rest);
+        rg.treeBent[i] = graph.importBufferEXT(scene.trees[i].bent.vertices);
+        rg.treeIndices[i] = graph.importBufferEXT(scene.trees[i].bent.indices);
         rg.treeBlas[i] = graph.importAccelerationStructure(scene.trees[i].bent.blas);
     }
     return rg;

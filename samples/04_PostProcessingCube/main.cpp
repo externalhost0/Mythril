@@ -141,12 +141,12 @@ int main() {
             .debugName = "Post Processing Pipeline",
         });
 
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer(*ctx, {
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer({
             .initialData = cubeVertices,
             .debugName = "Cube Vertex Buffer",
         });
-        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer({
             .initialData = cubeIndices,
             .debugName = "Cube Index Buffer",
         });
@@ -190,16 +190,13 @@ int main() {
             float time = 0.f;
         };
         const auto buildGraph = [&] {
-            mythril::GraphTexture msaaColor = rgColorTarget;
-            mythril::GraphTexture resolved = rgResolveColorTarget;
-            mythril::GraphTexture depth = rgDepthTarget;
             graph.addGraphicsPass<MainPass>("main", [&](mythril::GraphicsPassBuilder& b, MainPass& d) {
-                b.attachment(msaaColor, resolved, {
+                b.attachment(rgColorTarget, rgResolveColorTarget, {
                     .clearValue = mythril::ClearValue::color(0.2f, 0.2f, 0.2f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::DONT_CARE,
                 });
-                b.attachment(depth, {
+                b.attachment(rgDepthTarget, {
                     .clearValue = mythril::ClearValue::depth(1.f, 0),
                     .loadOp = mythril::LoadOp::CLEAR,
                 });
@@ -237,14 +234,14 @@ int main() {
                     cmd.cmdBindIndexBuffer(d.indexBuffer);
                     cmd.cmdDrawIndexed(d.indexCount);
                 });
-            mythril::GraphTexture post = rgPostColorTarget;
             graph.addGraphicsPass<PostPass>("post_processing", [&](mythril::GraphicsPassBuilder& b, PostPass& d) {
-                b.attachment(post, {
+                b.attachment(rgPostColorTarget, {
                     .loadOp = mythril::LoadOp::DONT_CARE,
                     .storeOp = mythril::StoreOp::STORE,
                 });
                 d.pipeline = postPipeline.handle();
-                d.color = b.dependency(resolved, mythril::TextureAccess::Sampled);
+                b.dependency(rgResolveColorTarget, mythril::TextureAccess::Sampled);
+                d.color = rgResolveColorTarget;
                 auto currentTime = std::chrono::high_resolution_clock::now();
                 d.time = std::chrono::duration<float>(currentTime - startTime).count();
             },
@@ -258,7 +255,7 @@ int main() {
                     cmd.cmdDraw(3);
                 });
             graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-                b.blit(post, graph.backBuffer());
+                b.blit(rgPostColorTarget, graph.backBuffer());
             });
         };
 
@@ -271,8 +268,8 @@ int main() {
 
             graph.reset();
             buildGraph();
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

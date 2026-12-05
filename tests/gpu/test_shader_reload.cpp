@@ -66,8 +66,8 @@ TEST_CASE("reloadShaderEXT takes a code edit and refuses one the C++ push struct
     const auto run = [&] {
         constexpr uint32_t kCleared = 0;
         ctx->uploadEXT(outBuffer.handle(), &kCleared, sizeof(kCleared));
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgOut = graph.importBuffer(outBuffer);
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgOut = graph.importBufferEXT(outBuffer);
         graph.addComputePass<ReloadPass>("reload", [&](mythril::ComputePassBuilder& b, ReloadPass& d) {
             b.dependency(rgOut, mythril::BufferAccess::ShaderWrite);
             b.sideEffect();
@@ -82,8 +82,8 @@ TEST_CASE("reloadShaderEXT takes a code edit and refuses one the C++ push struct
                 cmd.cmdPushConstants(d.push);
                 cmd.cmdDispatchThreadGroup({ 1, 1, 1 });
             });
-        graph.compile(*ctx);
-        graph.execute(*ctx);
+        graph.compile();
+        graph.execute();
         ctx->waitIdle();
         std::vector<uint32_t> got(1);
         ctx->download(outBuffer.handle(), got);
@@ -179,8 +179,8 @@ TEST_CASE("a shader whose specialization constant size a pipeline does not give 
     const auto run = [&](const mythril::ComputePipeline& pipeline) {
         constexpr uint32_t kCleared = 0;
         ctx->uploadEXT(outBuffer.handle(), &kCleared, sizeof(kCleared));
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgOut = graph.importBuffer(outBuffer);
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgOut = graph.importBufferEXT(outBuffer);
         graph.addComputePass<ReloadPass>("spec", [&](mythril::ComputePassBuilder& b, ReloadPass& d) {
             b.dependency(rgOut, mythril::BufferAccess::ShaderWrite);
             b.sideEffect();
@@ -195,8 +195,8 @@ TEST_CASE("a shader whose specialization constant size a pipeline does not give 
                 cmd.cmdPushConstants(d.push);
                 cmd.cmdDispatchThreadGroup({ 1, 1, 1 });
             });
-        graph.compile(*ctx);
-        graph.execute(*ctx);
+        graph.compile();
+        graph.execute();
         ctx->waitIdle();
         std::vector<uint32_t> got(1);
         ctx->download(outBuffer.handle(), got);

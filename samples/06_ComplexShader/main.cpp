@@ -299,25 +299,25 @@ int main() {
             .debugName = "Geometry Pipeline",
         });
 
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer(*ctx, {
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer({
             .initialData = cubeVertices,
             .debugName = "Cube Vertex Buffer",
         });
-        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer({
             .initialData = cubeIndices,
             .debugName = "Cube Index Buffer",
         });
-        const mythril::GraphBuffer rgPerFrameData = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgPerFrameData = graph.createBuffer({
             .size = sizeof(shaders::GlobalData),
             .debugName = "PerFrameData Storage Buffer",
         });
-        const mythril::GraphBuffer rgPerMaterialData = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgPerMaterialData = graph.createBuffer({
             .size = sizeof(shaders::MaterialData),
             .debugName = "PerMaterialData Storage Buffer",
         });
         constexpr unsigned int kNumObjects = 50;
-        const mythril::GraphBuffer rgObjectData = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgObjectData = graph.createBuffer({
             .size = sizeof(shaders::ObjectData) * kNumObjects,
             .debugName = "Object Data SSBO",
         });
@@ -349,32 +349,27 @@ int main() {
             shaders::GeometryPushConstant push{};
         };
         const auto buildGraph = [&] {
-            mythril::GraphBuffer objectData = rgObjectData;
-            mythril::GraphBuffer perFrameData = rgPerFrameData;
-            mythril::GraphBuffer perMaterialData = rgPerMaterialData;
             graph.addTransferPass("per_frame_uploads", [&](mythril::TransferBuilder& b) {
-                objectData = b.update(objectData, objects);
-                perFrameData = b.update(perFrameData, frameData);
-                perMaterialData = b.update(perMaterialData, matData);
+                b.update(rgObjectData, objects);
+                b.update(rgPerFrameData, frameData);
+                b.update(rgPerMaterialData, matData);
             });
 
-            mythril::GraphTexture color = rgColorTarget;
-            mythril::GraphTexture depth = rgDepthTarget;
             graph.addGraphicsPass<GeometryPass>("geometry", [&](mythril::GraphicsPassBuilder& b, GeometryPass& d) {
-                b.attachment(color, {
+                b.attachment(rgColorTarget, {
                     .clearValue = mythril::ClearValue::color(0.2f, 0.2f, 0.2f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                b.attachment(depth, {
+                b.attachment(rgDepthTarget, {
                     .clearValue = mythril::ClearValue::depth(1.f, 0),
                     .loadOp = mythril::LoadOp::CLEAR,
                 });
                 b.dependency(rgCubeVertices, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgCubeIndices, mythril::BufferAccess::IndexRead);
-                b.dependency(objectData, mythril::BufferAccess::ShaderRead);
-                b.dependency(perFrameData, mythril::BufferAccess::ShaderRead);
-                b.dependency(perMaterialData, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgObjectData, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgPerFrameData, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgPerMaterialData, mythril::BufferAccess::ShaderRead);
 
                 const auto currentTime = std::chrono::high_resolution_clock::now();
                 const float time = std::chrono::duration<float>(currentTime - startTime).count();
@@ -387,8 +382,8 @@ int main() {
                 d.push = {
                     .model = modelmatrix,
                     .vertexBufferAddress = b.gpuAddress(rgCubeVertices),
-                    .perFrame = b.gpuAddress(perFrameData),
-                    .perMaterial = b.gpuAddress(perMaterialData),
+                    .perFrame = b.gpuAddress(rgPerFrameData),
+                    .perMaterial = b.gpuAddress(rgPerMaterialData),
                 };
             },
                 [](const GeometryPass& d, mythril::GraphicsCmd& cmd) {
@@ -400,7 +395,7 @@ int main() {
                 });
 
             graph.addGraphicsPass("gui", [&](mythril::GraphicsPassBuilder& b, mythril::NoPassData&) {
-                b.attachment(color, {
+                b.attachment(rgColorTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::STORE,
                 });
@@ -410,7 +405,7 @@ int main() {
                 });
 
             graph.addTransferPass("presentation", [&](mythril::TransferBuilder& b) {
-                b.blit(color, graph.backBuffer());
+                b.blit(rgColorTarget, graph.backBuffer());
             });
         };
 
@@ -506,8 +501,8 @@ int main() {
 
             graph.reset();
             buildGraph();
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

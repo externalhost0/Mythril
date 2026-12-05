@@ -154,13 +154,8 @@ TEST_CASE("culling keeps every write the graph cannot see and drops unread decla
         },
     };
     textures[1].source = ImportedTexture{};
-    RenderGraph graph;
-    const GraphTexture declared = graph.createTexture({
-        .size = Dimensions{ 16, 16 },
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
-        .debugName = "declared",
-    });
-    const GraphTexture backBuffer = graph.backBuffer();
+    const GraphTexture declared = GraphTextureAccess::make(0);
+    const GraphTexture backBuffer = GraphTextureAccess::make(1);
 
     std::vector<PassDesc> passes(6);
     for (PassDesc& pass: passes)
@@ -285,17 +280,8 @@ namespace {
     constexpr VkAttachmentStoreOp kDiscard = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
     struct ConfinedFixture {
-        RenderGraph graph;
-        GraphTexture msaa = graph.createTexture({
-            .size = Dimensions{ 16, 16 },
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
-            .debugName = "msaa",
-        });
-        GraphTexture resolve = graph.createTexture({
-            .size = Dimensions{ 16, 16 },
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
-            .debugName = "resolve",
-        });
+        GraphTexture msaa = GraphTextureAccess::make(0);
+        GraphTexture resolve = GraphTextureAccess::make(1);
 
         std::vector<bool> run(const std::vector<CompiledPass>& groups) const { return ConfinedToOneScope(groups, 2); }
         static bool isConfined(const std::vector<bool>& confined, const GraphTexture texture) { return confined[GraphTextureAccess::index(texture)]; }
@@ -358,9 +344,9 @@ TEST_CASE("only an attachment-only confined texture is inferred memoryless") {
 
 #ifdef DEBUG
 TEST_CASE("a texture or buffer declared twice is checked against all of its declarations") {
-    TextureDesc mip0(GraphTextureAccess::make(0, 0));
+    TextureDesc mip0(GraphTextureAccess::make(0));
     mip0.numLevels = 1;
-    TextureDesc mip1(GraphTextureAccess::make(0, 1));
+    TextureDesc mip1(GraphTextureAccess::make(0));
     mip1.baseLevel = 1;
     const std::vector<TextureDependencyDesc> split = { { mip0, TextureAccess::Sampled }, { mip1, TextureAccess::StorageWrite } };
     constexpr uint8_t kSampledAndStored = kReadUse | kStorageUse | kWriteUse;

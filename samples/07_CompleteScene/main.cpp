@@ -884,8 +884,8 @@ int main() {
             .debugName = "Red Graphics Pipeline",
         });
 
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgFrameData = graph.createBuffer(*ctx, {
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgFrameData = graph.createBuffer({
             .size = sizeof(shaders::GPUStructs::FrameData),
             .debugName = "frameData Buffer",
         });
@@ -909,7 +909,7 @@ int main() {
 
         const uint16_t brightPixel = glm::packHalf1x16(0);
         const auto createLuminance = [&](const char* name) {
-            return graph.createPersistentTexture(*ctx, {
+            return graph.createPersistentTexture({
                 .dimension = { 1, 1 },
                 .format = VK_FORMAT_R16_SFLOAT,
                 .components = red_swizzle,
@@ -965,11 +965,11 @@ int main() {
             }
             opaqueDrawCount = indirect_mesh_data.size();
             // once we have contigous data we can put them in a buffer like we normally do
-            rgOpaqueSponzaVertices = graph.createBuffer(*ctx, {
+            rgOpaqueSponzaVertices = graph.createBuffer({
                 .initialData = allVertexData,
                 .debugName = "Sponza Opaque All Vertex Buf",
             });
-            rgOpaqueSponzaIndices = graph.createBuffer(*ctx, {
+            rgOpaqueSponzaIndices = graph.createBuffer({
                 .initialData = allIndexData,
                 .debugName = "Sponza Opaque All Index Buf",
             });
@@ -988,7 +988,7 @@ int main() {
                 drawId++;
             }
             // make the indirect buffer object
-            rgOpaqueSponzaIndirect = graph.createBuffer(*ctx, {
+            rgOpaqueSponzaIndirect = graph.createBuffer({
                 .initialData = indirectCmds,
                 .debugName = "Sponza Indirect Buf",
             });
@@ -1059,7 +1059,7 @@ int main() {
         // persistent because a light that did not move skips its shadow pass and keeps last frame's map
         mythril::GraphTexture rgPointLightShadowTex[kNumPointLights];
         for (int i = 0; i < kNumPointLights; i++) {
-            rgPointLightShadowTex[i] = graph.createPersistentTexture(*ctx, {
+            rgPointLightShadowTex[i] = graph.createPersistentTexture({
                 .dimension = { pointLightShadowResolution, pointLightShadowResolution, 1 },
                 .type = mythril::TextureType::Type_Cube,
                 .format = kShadowFormat,
@@ -1094,7 +1094,7 @@ int main() {
             pointlight_farplane,
             shadowMatrices);
 
-        const mythril::GraphBuffer rgPointLightShadowMatrices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgPointLightShadowMatrices = graph.createBuffer({
             .initialData = shadowMatrices,
             .debugName = "Point Light Shadow Matrices Buffer",
         });
@@ -1159,16 +1159,16 @@ int main() {
             0.1f,
             0.1f);
 
-        const mythril::GraphBuffer rgParticles = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgParticles = graph.createBuffer({
             .initialData = particles,
             .debugName = "Particle Buffer",
         });
 
-        const mythril::GraphBuffer rgParticleVertices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgParticleVertices = graph.createBuffer({
             .initialData = Primitives::kHexVertices,
             .debugName = "Quad Vertex Buffer",
         });
-        const mythril::GraphBuffer rgParticleIndices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgParticleIndices = graph.createBuffer({
             .initialData = Primitives::kHexIndices,
             .debugName = "Quad Index Buffer",
         });
@@ -1317,28 +1317,12 @@ int main() {
         };
 
         auto buildGraph = [&] {
-            mythril::GraphTexture shadowMap = rgShadowMap;
-            mythril::GraphTexture pointShadowMaps[kNumPointLights];
-            std::ranges::copy(rgPointLightShadowTex, pointShadowMaps);
-            mythril::GraphTexture msaaColor = rgMsaaColorTarget;
-            mythril::GraphTexture msaaDepth = rgMsaaDepthTarget;
-            mythril::GraphTexture offscreenColor = rgOffscreenColorTarget;
-            mythril::GraphTexture depthResolve = rgDepthTarget;
-            mythril::GraphTexture bloomMips[kNumColorMips];
-            std::ranges::copy(rgOffscreenColorTexs, bloomMips);
-            mythril::GraphTexture currentLuminance = rgCurrentLuminanceTex;
-            mythril::GraphTexture adaptedLuminance[2] = { rgAdaptedLuminanceTextures[0], rgAdaptedLuminanceTextures[1] };
-            mythril::GraphTexture finalColor = rgFinalColorTarget;
-            mythril::GraphBuffer frameBuffer = rgFrameData;
-            mythril::GraphBuffer shadowMatrixBuffer = rgPointLightShadowMatrices;
-            mythril::GraphBuffer particleBuffer = rgParticles;
-
             struct DepthPrepassData {
                 DepthOnlyDraw draw;
                 shaders::DepthOnly::DepthOnlyPushConstant push;
             };
             graph.addGraphicsPass<DepthPrepassData>("depth_prepass", [&](mythril::GraphicsPassBuilder& b, DepthPrepassData& d) {
-                b.attachment(msaaDepth, {
+                b.attachment(rgMsaaDepthTarget, {
                     .clearValue = mythril::ClearValue::depth(kReverseZFarDepth, 0),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
@@ -1382,7 +1366,7 @@ int main() {
                 shaders::DepthOnly::DepthOnlyPushConstant push;
             };
             graph.addGraphicsPass<ShadowMapData>("shadow_map", [&](mythril::GraphicsPassBuilder& b, ShadowMapData& d) {
-                b.attachment(shadowMap, {
+                b.attachment(rgShadowMap, {
                     .clearValue = mythril::ClearValue::depth(1.f, 0),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
@@ -1413,8 +1397,8 @@ int main() {
                     cmd.cmdDrawIndexedIndirect(d.draw.indirectBuffer, 0, d.draw.drawCount);
                 });
             graph.addTransferPass("per_frame_scene_uploads", [&](mythril::TransferBuilder& b) {
-                frameBuffer = b.update(frameBuffer, frameData);
-                shadowMatrixBuffer = b.update(shadowMatrixBuffer, shadowMatrices);
+                b.update(rgFrameData, frameData);
+                b.update(rgPointLightShadowMatrices, shadowMatrices);
             });
             struct PointShadow {
                 DepthOnlyDraw draw;
@@ -1424,13 +1408,13 @@ int main() {
                 if (lightingData.pointLights[i].position == lastFramelightingData.pointLights[i].position)
                     continue;
                 graph.addGraphicsPass<PointShadow>(std::format("pointlight_shadow_{}", i).c_str(), [&](mythril::GraphicsPassBuilder& b, PointShadow& d) {
-                    b.attachment(pointShadowMaps[i], {
+                    b.attachment(rgPointLightShadowTex[i], {
                         .clearValue = mythril::ClearValue::depth(1.f, 1),
                         .loadOp = mythril::LoadOp::CLEAR,
                         .storeOp = mythril::StoreOp::STORE,
                     });
                     b.multiview(6, 0b111111);
-                    b.dependency(shadowMatrixBuffer, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rgPointLightShadowMatrices, mythril::BufferAccess::ShaderRead);
                     b.dependency(rgOpaqueSponzaVertices, mythril::BufferAccess::ShaderRead);
                     b.dependency(rgOpaqueSponzaIndices, mythril::BufferAccess::IndexRead);
                     b.dependency(rgOpaqueSponzaIndirect, mythril::BufferAccess::IndirectRead);
@@ -1441,7 +1425,7 @@ int main() {
                         .drawCount = opaqueDrawCount,
                     };
                     d.push = {
-                        .matrices = b.gpuAddress(shadowMatrixBuffer),
+                        .matrices = b.gpuAddress(rgPointLightShadowMatrices),
                         .vba = b.gpuAddress(rgOpaqueSponzaVertices),
                         .model = scaledModel,
                         .nLight = static_cast<uint32_t>(i),
@@ -1462,16 +1446,16 @@ int main() {
                 shaders::Sky::SkyPushConstants push;
             };
             graph.addGraphicsPass<Sky>("sky", [&](mythril::GraphicsPassBuilder& b, Sky& d) {
-                b.attachment(msaaColor, {
+                b.attachment(rgMsaaColorTarget, {
                     .clearValue = mythril::ClearValue::color(0.f, 0.f, 0.f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                b.attachment(msaaDepth, {
+                b.attachment(rgMsaaDepthTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                b.dependency(frameBuffer, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgFrameData, mythril::BufferAccess::ShaderRead);
                 d.pipeline = skyPipeline.handle();
                 d.push = {
                     .frame = b.gpuAddress(rgFrameData),
@@ -1487,18 +1471,18 @@ int main() {
                 });
             const auto sponzaPass = [&](const char* name, const mythril::GraphicsPipeline& pipeline, bool transparent) {
                 graph.addGraphicsPass<SponzaDraw>(name, [&](mythril::GraphicsPassBuilder& b, SponzaDraw& d) {
-                    b.attachment(msaaColor, {
+                    b.attachment(rgMsaaColorTarget, {
                         .loadOp = mythril::LoadOp::LOAD,
                         .storeOp = mythril::StoreOp::STORE,
                     });
-                    b.attachment(msaaDepth, {
+                    b.attachment(rgMsaaDepthTarget, {
                         .loadOp = mythril::LoadOp::LOAD,
                         .storeOp = mythril::StoreOp::STORE,
                     });
-                    b.dependency(shadowMap, mythril::TextureAccess::Sampled);
-                    for (const mythril::GraphTexture tex: pointShadowMaps)
+                    b.dependency(rgShadowMap, mythril::TextureAccess::Sampled);
+                    for (const mythril::GraphTexture tex: rgPointLightShadowTex)
                         b.dependency(tex, mythril::TextureAccess::Sampled);
-                    b.dependency(frameBuffer, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rgFrameData, mythril::BufferAccess::ShaderRead);
                     setupSponzaDraw(b, d, pipeline, transparent);
                 },
                     &SponzaDraw::draw);
@@ -1506,7 +1490,7 @@ int main() {
             sponzaPass("geometry_opaque", opaquePipeline, false);
             sponzaPass("geometry_transparent", transparentPipeline, true);
             graph.addTransferPass("per_frame_particle_uploads", [&](mythril::TransferBuilder& b) {
-                particleBuffer = b.upload(particleBuffer, particles);
+                b.upload(rgParticles, particles);
             });
             struct Particles {
                 mythril::GraphicsPipelineHandle pipeline;
@@ -1515,16 +1499,16 @@ int main() {
                 shaders::Particles::ParticlePushConstant push;
             };
             graph.addGraphicsPass<Particles>("Ambient Particles", [&](mythril::GraphicsPassBuilder& b, Particles& d) {
-                b.attachment(msaaColor, offscreenColor, {
+                b.attachment(rgMsaaColorTarget, rgOffscreenColorTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::DONT_CARE,
                 });
-                b.attachment(msaaDepth, depthResolve, {
+                b.attachment(rgMsaaDepthTarget, rgDepthTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::DONT_CARE,
                 });
-                b.dependency(particleBuffer, mythril::BufferAccess::ShaderRead);
-                b.dependency(frameBuffer, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgParticles, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgFrameData, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgParticleVertices, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgParticleIndices, mythril::BufferAccess::IndexRead);
                 d.pipeline = particle_pipeline.handle();
@@ -1532,7 +1516,7 @@ int main() {
                 d.instanceCount = static_cast<uint32_t>(particles.size());
                 d.push = {
                     .vba = b.gpuAddress(rgParticleVertices),
-                    .particles = b.gpuAddress(particleBuffer),
+                    .particles = b.gpuAddress(rgParticles),
                     .frame = b.gpuAddress(rgFrameData),
                     .brightness = particle_emission,
                     .speed = particle_speed,
@@ -1550,18 +1534,18 @@ int main() {
                     const mythril::TextureAccess access = (i == readOnlyMip)    ? mythril::TextureAccess::Sampled
                                                           : (i == writeOnlyMip) ? mythril::TextureAccess::StorageWrite
                                                                                 : mythril::TextureAccess::StorageReadWrite;
-                    bloomMips[i] = b.dependency(bloomMips[i], access);
+                    b.dependency(rgOffscreenColorTexs[i], access);
                 }
                 b.executeCmdsInOrder();
                 d.pipeline = pipeline.handle();
-                std::ranges::copy(bloomMips, d.mips);
+                std::ranges::copy(rgOffscreenColorTexs, d.mips);
                 d.sampler = clampSampler;
                 d.filterRadius = filter_radius;
             };
             graph.addComputePass<BloomChain>("Downsampling", [&](mythril::ComputePassBuilder& b, BloomChain& d) {
-                b.dependency(offscreenColor, mythril::TextureAccess::Sampled);
+                b.dependency(rgOffscreenColorTarget, mythril::TextureAccess::Sampled);
                 setupBloomChain(b, d, downsampleComputePipeline, std::nullopt, kNumColorMips - 1);
-                d.source = offscreenColor;
+                d.source = rgOffscreenColorTarget;
             },
                 [](const BloomChain& d, mythril::ComputeCmd& cmd) {
                     cmd.cmdBindComputePipeline(d.pipeline);
@@ -1583,9 +1567,9 @@ int main() {
                 mythril::GraphTexture currentLuminance;
             };
             graph.addComputePass<LuminanceConvert>("convert into current lum", [&](mythril::ComputePassBuilder& b, LuminanceConvert& d) {
-                b.dependency(bloomMips[kNumColorMips - 1], mythril::TextureAccess::Sampled);
-                currentLuminance = b.dependency(currentLuminance, mythril::TextureAccess::StorageReadWrite);
-                d = { conversionLuminancePipeline.handle(), bloomMips[kNumColorMips - 1], currentLuminance };
+                b.dependency(rgOffscreenColorTexs[kNumColorMips - 1], mythril::TextureAccess::Sampled);
+                b.dependency(rgCurrentLuminanceTex, mythril::TextureAccess::StorageReadWrite);
+                d = { conversionLuminancePipeline.handle(), rgOffscreenColorTexs[kNumColorMips - 1], rgCurrentLuminanceTex };
             },
                 [](const LuminanceConvert& d, mythril::ComputeCmd& cmd) {
                     cmd.cmdBindComputePipeline(d.pipeline);
@@ -1629,14 +1613,14 @@ int main() {
                 float adaptionSpeed = 0.f;
             };
             graph.addComputePass<Adaptation>("adaptation", [&](mythril::ComputePassBuilder& b, Adaptation& d) {
-                b.dependency(currentLuminance, mythril::TextureAccess::StorageRead);
-                b.dependency(adaptedLuminance[lumFlip], mythril::TextureAccess::StorageRead);
-                adaptedLuminance[!lumFlip] = b.dependency(adaptedLuminance[!lumFlip], mythril::TextureAccess::StorageWrite);
+                b.dependency(rgCurrentLuminanceTex, mythril::TextureAccess::StorageRead);
+                b.dependency(rgAdaptedLuminanceTextures[lumFlip], mythril::TextureAccess::StorageRead);
+                b.dependency(rgAdaptedLuminanceTextures[!lumFlip], mythril::TextureAccess::StorageWrite);
                 const auto ct = std::chrono::steady_clock::now();
                 const float dt = std::chrono::duration<float>(ct - st).count();
                 st = ct;
                 b.async();
-                d = { adaptationComputePipeline.handle(), currentLuminance, adaptedLuminance[lumFlip], adaptedLuminance[!lumFlip], adaptationSpeed * dt };
+                d = { adaptationComputePipeline.handle(), rgCurrentLuminanceTex, rgAdaptedLuminanceTextures[lumFlip], rgAdaptedLuminanceTextures[!lumFlip], adaptationSpeed * dt };
             },
                 [](const Adaptation& d, mythril::ComputeCmd& cmd) {
                     cmd.cmdBindComputePipeline(d.pipeline);
@@ -1657,18 +1641,18 @@ int main() {
                 shaders::FullscreenComposite::FullscreenPushConstant push;
             };
             graph.addGraphicsPass<Composite>("composite", [&](mythril::GraphicsPassBuilder& builder, Composite& d) {
-                builder.attachment(finalColor, {
+                builder.attachment(rgFinalColorTarget, {
                     .clearValue = mythril::ClearValue::color(0.f, 0.f, 0.f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                builder.dependency(offscreenColor, mythril::TextureAccess::Sampled);
-                builder.dependency(bloomMips[0], mythril::TextureAccess::Sampled);
-                builder.dependency(adaptedLuminance, mythril::TextureAccess::Sampled);
+                builder.dependency(rgOffscreenColorTarget, mythril::TextureAccess::Sampled);
+                builder.dependency(rgOffscreenColorTexs[0], mythril::TextureAccess::Sampled);
+                builder.dependency(rgAdaptedLuminanceTextures, mythril::TextureAccess::Sampled);
                 d.pipeline = fullscreenCompositePipeline.handle();
-                d.color = offscreenColor;
-                d.avgLuminance = adaptedLuminance[lumFlip];
-                d.bloom = bloomMips[0];
+                d.color = rgOffscreenColorTarget;
+                d.avgLuminance = rgAdaptedLuminanceTextures[lumFlip];
+                d.bloom = rgOffscreenColorTexs[0];
                 d.push = {
                     .exposure = exposure_final,
                     .bloomStrength = bloom_strength,
@@ -1704,11 +1688,11 @@ int main() {
                 mythril::DeviceAddress frame;
             };
             graph.addGraphicsPass<ShadowPosDebug>("shadow_pos_debug", [&](mythril::GraphicsPassBuilder& b, ShadowPosDebug& d) {
-                b.attachment(finalColor, {
+                b.attachment(rgFinalColorTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                b.dependency(frameBuffer, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgFrameData, mythril::BufferAccess::ShaderRead);
                 glm::mat4 model = glm::translate(glm::mat4(1.0), scene_center);
                 model = model * glm::mat4_cast(sun_quaternion);
                 model = glm::rotate(model, 90.f, glm::vec3(1, 1, 1));
@@ -1735,19 +1719,19 @@ int main() {
                     }
                 });
             graph.addGraphicsPass("gui", [&](mythril::GraphicsPassBuilder& b, mythril::NoPassData&) {
-                b.attachment(finalColor, {
+                b.attachment(rgFinalColorTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                b.dependency(adaptedLuminance, mythril::TextureAccess::Sampled);
-                b.dependency(bloomMips, mythril::TextureAccess::Sampled);
-                b.dependency(shadowMap, mythril::TextureAccess::Sampled);
+                b.dependency(rgAdaptedLuminanceTextures, mythril::TextureAccess::Sampled);
+                b.dependency(rgOffscreenColorTexs, mythril::TextureAccess::Sampled);
+                b.dependency(rgShadowMap, mythril::TextureAccess::Sampled);
             },
                 [](const mythril::NoPassData&, mythril::GraphicsCmd& cmd) {
                     cmd.cmdDrawImGui();
                 });
             graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-                b.blit(finalColor, graph.backBuffer());
+                b.blit(rgFinalColorTarget, graph.backBuffer());
             });
         };
         FlyCamera camera(sdlWindow, { 0.f, 5.f, 0.f }, {
@@ -2051,9 +2035,9 @@ int main() {
                 MYTH_PROFILER_ZONE_COLOR("Execution", MYTH_PROFILER_COLOR_RENDERPASS);
                 graph.reset();
                 buildGraph();
-                graph.compile(*ctx);
+                graph.compile();
                 gpuTimeline.collect(*ctx, graph.schedule());
-                graph.execute(*ctx, gpuTimeline.pool.handle(), gpuTimeline.firstQuery());
+                graph.execute(gpuTimeline.pool.handle(), gpuTimeline.firstQuery());
                 gpuTimeline.advance();
                 MYTH_PROFILER_ZONE_END();
             }

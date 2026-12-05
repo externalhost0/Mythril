@@ -53,16 +53,15 @@ int main() {
                 })
                 .build();
 
-        mythril::RenderGraph graph;
+        mythril::RenderGraph graph(*ctx);
         const mythril::GraphTexture rgColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
             .format = VK_FORMAT_R8G8B8A8_UNORM,
             .debugName = "Color Texture",
         });
         const auto buildGraph = [&] {
-            mythril::GraphTexture color = rgColorTarget;
             graph.addGraphicsPass("main", [&](mythril::GraphicsPassBuilder& b, mythril::NoPassData&) {
-                b.attachment(color, {
+                b.attachment(rgColorTarget, {
                     .clearValue = mythril::ClearValue::color(1.f, 0.f, 0.f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
@@ -72,7 +71,7 @@ int main() {
                     cmd.cmdDrawImGui();
                 });
             graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-                b.blit(color, graph.backBuffer());
+                b.blit(rgColorTarget, graph.backBuffer());
             });
         };
 
@@ -124,8 +123,8 @@ int main() {
 
             graph.reset();
             buildGraph();
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

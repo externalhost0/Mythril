@@ -132,12 +132,12 @@ int main() {
             .debugName = "Main Pipeline",
         });
 
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer(*ctx, {
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgCubeVertices = graph.createBuffer({
             .initialData = cubeVertices,
             .debugName = "Cube Vertex Buffer",
         });
-        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgCubeIndices = graph.createBuffer({
             .initialData = cubeIndices,
             .debugName = "Cube Index Buffer",
         });
@@ -171,16 +171,13 @@ int main() {
             mythril::DeviceAddress vertices;
         };
         const auto buildGraph = [&] {
-            mythril::GraphTexture msaaColor = rgColorTarget;
-            mythril::GraphTexture resolved = rgResolveColorTarget;
-            mythril::GraphTexture depth = rgDepthTarget;
             graph.addGraphicsPass<MainPass>("main", [&](mythril::GraphicsPassBuilder& b, MainPass& d) {
-                b.attachment(msaaColor, resolved, {
+                b.attachment(rgColorTarget, rgResolveColorTarget, {
                     .clearValue = mythril::ClearValue::color(0.2f, 0.2f, 0.2f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::DONT_CARE,
                 });
-                b.attachment(depth, {
+                b.attachment(rgDepthTarget, {
                     .clearValue = mythril::ClearValue::depth(1.f, 0),
                     .loadOp = mythril::LoadOp::CLEAR,
                 });
@@ -219,7 +216,7 @@ int main() {
                     cmd.cmdDrawIndexed(d.indexCount);
                 });
             graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-                b.blit(resolved, graph.backBuffer());
+                b.blit(rgResolveColorTarget, graph.backBuffer());
             });
         };
 
@@ -232,8 +229,8 @@ int main() {
 
             graph.reset();
             buildGraph();
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

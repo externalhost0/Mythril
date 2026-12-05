@@ -42,11 +42,10 @@ int main() {
                 .build();
 
 
-        mythril::RenderGraph graph;
+        mythril::RenderGraph graph(*ctx);
         const auto buildGraph = [&] {
             graph.addGraphicsPass("main", [&](mythril::GraphicsPassBuilder& b, mythril::NoPassData&) {
-                mythril::GraphTexture backBuffer = graph.backBuffer();
-                b.attachment(backBuffer, {
+                b.attachment(graph.backBuffer(), {
                     .clearValue = mythril::ClearValue::color(1.f, 0.f, 0.f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
@@ -66,8 +65,8 @@ int main() {
 
             graph.reset();
             buildGraph();
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

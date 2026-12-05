@@ -9,7 +9,7 @@
 using namespace mythril;
 
 namespace {
-    GraphTexture Version(const uint32_t id, const uint32_t version) { return GraphTextureAccess::make(id, version); }
+    TextureDependencyDesc Use(const uint32_t id, const uint32_t version, const TextureAccess access) { return { GraphTextureAccess::make(id), access, version }; }
 
     std::vector<PassUses> UsesOfAll(const std::vector<PassDesc>& passes) {
         std::vector<PassUses> uses;
@@ -47,20 +47,20 @@ namespace {
     }
 }
 
-TEST_CASE("versions order readers of an old version before the next writer") {
+TEST_CASE("versions order a reader before the next writer and after the writer it reads") {
     std::vector<PassDesc> passes(4);
-    passes[0].textureDependencyOperations.emplace_back(Version(0, 0), TextureAccess::StorageWrite);
-    passes[1].textureDependencyOperations.emplace_back(Version(0, 1), TextureAccess::Sampled);
-    passes[2].textureDependencyOperations.emplace_back(Version(0, 1), TextureAccess::StorageWrite);
-    passes[3].textureDependencyOperations.emplace_back(Version(0, 1), TextureAccess::Sampled);
+    passes[0].textureDependencyOperations.push_back(Use(0, 0, TextureAccess::StorageWrite));
+    passes[1].textureDependencyOperations.push_back(Use(0, 1, TextureAccess::Sampled));
+    passes[2].textureDependencyOperations.push_back(Use(0, 1, TextureAccess::StorageWrite));
+    passes[3].textureDependencyOperations.push_back(Use(0, 2, TextureAccess::Sampled));
     const PassEdges edges = BuildPassEdges(UsesOfAll(passes), 1, 0);
 
     CHECK(edges.data[0].empty());
     CHECK(edges.data[1] == std::unordered_set<uint32_t>{ 0 });
     CHECK(edges.data[2] == std::unordered_set<uint32_t>{ 0 });
-    CHECK(edges.data[3] == std::unordered_set<uint32_t>{ 0 });
-    CHECK(edges.order[2] == std::unordered_set<uint32_t>{ 0, 1, 3 });
-    CHECK(edges.order[3] == std::unordered_set<uint32_t>{ 0 });
+    CHECK(edges.data[3] == std::unordered_set<uint32_t>{ 2 });
+    CHECK(edges.order[2] == std::unordered_set<uint32_t>{ 0, 1 });
+    CHECK(edges.order[3] == std::unordered_set<uint32_t>{ 2 });
 }
 
 TEST_CASE("culling follows data edges, so a reader ordered before a kept writer is still culled") {
@@ -75,10 +75,10 @@ TEST_CASE("culling follows data edges, so a reader ordered before a kept writer 
     std::vector<PassDesc> passes(3);
     for (PassDesc& pass: passes)
         pass.type = PassDesc::Type::Compute;
-    passes[0].textureDependencyOperations.emplace_back(Version(0, 0), TextureAccess::StorageWrite);
-    passes[1].textureDependencyOperations.emplace_back(Version(0, 1), TextureAccess::Sampled);
-    passes[2].textureDependencyOperations.emplace_back(Version(0, 1), TextureAccess::StorageReadWrite);
-    passes[2].textureDependencyOperations.emplace_back(Version(1, 0), TextureAccess::StorageWrite);
+    passes[0].textureDependencyOperations.push_back(Use(0, 0, TextureAccess::StorageWrite));
+    passes[1].textureDependencyOperations.push_back(Use(0, 1, TextureAccess::Sampled));
+    passes[2].textureDependencyOperations.push_back(Use(0, 1, TextureAccess::StorageReadWrite));
+    passes[2].textureDependencyOperations.push_back(Use(1, 0, TextureAccess::StorageWrite));
     const PassEdges edges = BuildPassEdges(UsesOfAll(passes), textures.size(), 0);
     REQUIRE(edges.order[2].contains(1));
     CHECK(cull_unused_passes({ 0, 1, 2 }, edges.data, passes, textures) == std::vector<uint32_t>{ 0, 2 });

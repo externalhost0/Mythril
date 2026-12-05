@@ -139,22 +139,18 @@ namespace mythril {
     struct BasePassBuilder {
         BasePassBuilder() = delete;
         BasePassBuilder(RenderGraph& rGraph, const char* pName, PassDesc::Type type);
-        // a write returns the version this pass produces, a read returns the version it names
-        GraphTexture dependency(const TextureDesc& texDesc, TextureAccess access);
-        GraphBuffer dependency(GraphBuffer buffer, BufferAccess access);
-        GraphAccelerationStructure dependency(GraphAccelerationStructure structure, AccelerationStructureAccess access);
+        // reads see the most recent write declared before this pass
+        void dependency(const TextureDesc& texDesc, TextureAccess access);
+        void dependency(GraphBuffer buffer, BufferAccess access);
+        void dependency(GraphAccelerationStructure structure, AccelerationStructureAccess access);
         // asserts this pass declared the buffer first
         DeviceAddress gpuAddress(GraphBuffer buffer, size_t offset) const;
-        // asserts the access is a read, a write needs a mutable array to take the new versions
-        void readDependencies(std::span<const GraphTexture> textures, TextureAccess access);
-        // the attachment texture becomes the version this pass writes
-        void attachment(GraphTexture& texture, const AttachmentOptions& options);
-        // texture and resolve both become the versions this pass writes
-        void attachment(GraphTexture& texture, GraphTexture& resolve, const AttachmentOptions& options);
+        void attachment(GraphTexture texture, const AttachmentOptions& options);
+        void attachment(GraphTexture texture, GraphTexture resolve, const AttachmentOptions& options);
     private:
-        GraphBuffer declare(GraphBuffer buffer, BufferAccess access);
+        void declare(GraphBuffer buffer, BufferAccess access);
         // a read the pass already declared with the same access is not declared again
-        GraphBuffer declareOnce(GraphBuffer buffer, BufferAccess access);
+        void declareOnce(GraphBuffer buffer, BufferAccess access);
         RenderGraph& _rGraph;
         PassDesc _passSource;
         friend class RenderGraph;
@@ -168,33 +164,27 @@ namespace mythril {
     public:
         GraphicsPassBuilder() = delete;
 
-        void attachment(GraphTexture& texture, const AttachmentOptions& options) {
+        void attachment(const GraphTexture texture, const AttachmentOptions& options) {
             base.attachment(texture, options);
         }
-        void attachment(GraphTexture& texture, GraphTexture& resolve, const AttachmentOptions& options) {
+        void attachment(const GraphTexture texture, const GraphTexture resolve, const AttachmentOptions& options) {
             base.attachment(texture, resolve, options);
         }
-        GraphTexture dependency(const TextureDesc& texDesc, const TextureAccess access = TextureAccess::Sampled) {
-            return base.dependency(texDesc, access);
+        void dependency(const TextureDesc& texDesc, const TextureAccess access = TextureAccess::Sampled) {
+            base.dependency(texDesc, access);
         }
-        // each texture becomes the version this pass names or produces
-        void dependency(const std::span<GraphTexture> textures, const TextureAccess access = TextureAccess::Sampled) {
-            for (GraphTexture& texture: textures)
-                texture = base.dependency(texture, access);
+        void dependency(const std::span<const GraphTexture> textures, const TextureAccess access = TextureAccess::Sampled) {
+            for (const GraphTexture texture: textures)
+                base.dependency(texture, access);
         }
-        // const textures only take reads and keep their versions
-        template<std::ranges::contiguous_range Range> requires std::same_as<std::ranges::range_reference_t<Range>, const GraphTexture&>
-        void dependency(Range&& textures, const TextureAccess access = TextureAccess::Sampled) {
-            base.readDependencies(std::span<const GraphTexture>(textures), access);
-        }
-        GraphBuffer dependency(const GraphBuffer buffer, const BufferAccess access) {
-            return base.dependency(buffer, access);
+        void dependency(const GraphBuffer buffer, const BufferAccess access) {
+            base.dependency(buffer, access);
         }
         DeviceAddress gpuAddress(const GraphBuffer buffer, const size_t offset = 0) const {
             return base.gpuAddress(buffer, offset);
         }
-        GraphAccelerationStructure dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
-            return base.dependency(structure, access);
+        void dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
+            base.dependency(structure, access);
         }
         void multiview(uint32_t layerCount, uint32_t viewMask) {
             this->base._passSource.layerCount = layerCount;
@@ -215,27 +205,21 @@ namespace mythril {
     public:
         ComputePassBuilder() = delete;
 
-        GraphTexture dependency(const TextureDesc& texDesc, const TextureAccess access = TextureAccess::StorageReadWrite) {
-            return base.dependency(texDesc, access);
+        void dependency(const TextureDesc& texDesc, const TextureAccess access = TextureAccess::StorageReadWrite) {
+            base.dependency(texDesc, access);
         }
-        // each texture becomes the version this pass names or produces
-        void dependency(const std::span<GraphTexture> textures, const TextureAccess access = TextureAccess::StorageReadWrite) {
-            for (GraphTexture& texture: textures)
-                texture = base.dependency(texture, access);
+        void dependency(const std::span<const GraphTexture> textures, const TextureAccess access = TextureAccess::StorageReadWrite) {
+            for (const GraphTexture texture: textures)
+                base.dependency(texture, access);
         }
-        // const textures only take reads and keep their versions
-        template<std::ranges::contiguous_range Range> requires std::same_as<std::ranges::range_reference_t<Range>, const GraphTexture&>
-        void dependency(Range&& textures, const TextureAccess access = TextureAccess::StorageRead) {
-            base.readDependencies(std::span<const GraphTexture>(textures), access);
-        }
-        GraphBuffer dependency(const GraphBuffer buffer, const BufferAccess access) {
-            return base.dependency(buffer, access);
+        void dependency(const GraphBuffer buffer, const BufferAccess access) {
+            base.dependency(buffer, access);
         }
         DeviceAddress gpuAddress(const GraphBuffer buffer, const size_t offset = 0) const {
             return base.gpuAddress(buffer, offset);
         }
-        GraphAccelerationStructure dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
-            return base.dependency(structure, access);
+        void dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
+            base.dependency(structure, access);
         }
         // dispatches in this pass are unordered unless requested, use when one dispatch reads what a previous one wrote (ie: mip chain)
         // has a performance overhead so only use if the commands in your pass need to be dependent on previous
@@ -261,27 +245,21 @@ namespace mythril {
     public:
         RayTracingPassBuilder() = delete;
 
-        GraphTexture dependency(const TextureDesc& texDesc, const TextureAccess access = TextureAccess::StorageReadWrite) {
-            return base.dependency(texDesc, access);
+        void dependency(const TextureDesc& texDesc, const TextureAccess access = TextureAccess::StorageReadWrite) {
+            base.dependency(texDesc, access);
         }
-        // each texture becomes the version this pass names or produces
-        void dependency(const std::span<GraphTexture> textures, const TextureAccess access = TextureAccess::StorageReadWrite) {
-            for (GraphTexture& texture: textures)
-                texture = base.dependency(texture, access);
+        void dependency(const std::span<const GraphTexture> textures, const TextureAccess access = TextureAccess::StorageReadWrite) {
+            for (const GraphTexture texture: textures)
+                base.dependency(texture, access);
         }
-        // const textures only take reads and keep their versions
-        template<std::ranges::contiguous_range Range> requires std::same_as<std::ranges::range_reference_t<Range>, const GraphTexture&>
-        void dependency(Range&& textures, const TextureAccess access = TextureAccess::StorageRead) {
-            base.readDependencies(std::span<const GraphTexture>(textures), access);
-        }
-        GraphBuffer dependency(const GraphBuffer buffer, const BufferAccess access) {
-            return base.dependency(buffer, access);
+        void dependency(const GraphBuffer buffer, const BufferAccess access) {
+            base.dependency(buffer, access);
         }
         DeviceAddress gpuAddress(const GraphBuffer buffer, const size_t offset = 0) const {
             return base.gpuAddress(buffer, offset);
         }
-        GraphAccelerationStructure dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
-            return base.dependency(structure, access);
+        void dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
+            base.dependency(structure, access);
         }
         void executeCmdsInOrder() {
             this->base._passSource.executeInOrder = true;
@@ -305,38 +283,37 @@ namespace mythril {
     public:
         TransferBuilder() = delete;
 
-        // return the version of dst this pass produces
-        GraphTexture copy(TextureDesc src, TextureDesc dst);
-        GraphTexture blit(TextureDesc src, TextureDesc dst);
-        // copies all of src to the start of dst, returns the version of dst this pass produces
-        GraphBuffer copy(GraphBuffer src, GraphBuffer dst);
+        void copy(TextureDesc src, TextureDesc dst);
+        void blit(TextureDesc src, TextureDesc dst);
+        // copies all of src to the start of dst
+        void copy(GraphBuffer src, GraphBuffer dst);
         // one mip of src, tightly packed at the start of dst
-        GraphBuffer readback(TextureDesc src, GraphBuffer dst);
+        void readback(TextureDesc src, GraphBuffer dst);
         // fills every mip below the top one with blits, needs main so async asserts
-        GraphTexture generateMipmaps(GraphTexture texture);
+        void generateMipmaps(GraphTexture texture);
         // for the raw commands of an execute, transfer accesses only
-        GraphTexture dependency(const TextureDesc& texDesc, TextureAccess access);
-        GraphBuffer dependency(GraphBuffer buffer, BufferAccess access);
-        // bytes are copied into the graph at setup, returns the version of buffer this pass produces
-        GraphBuffer update(GraphBuffer buffer, std::span<const std::byte> bytes, size_t dstOffset = 0);
-        GraphBuffer upload(GraphBuffer buffer, std::span<const std::byte> bytes, size_t dstOffset = 0);
+        void dependency(const TextureDesc& texDesc, TextureAccess access);
+        void dependency(GraphBuffer buffer, BufferAccess access);
+        // bytes are copied into the graph at setup
+        void update(GraphBuffer buffer, std::span<const std::byte> bytes, size_t dstOffset = 0);
+        void upload(GraphBuffer buffer, std::span<const std::byte> bytes, size_t dstOffset = 0);
         // one whole mip of dst, tightly packed like readback
-        GraphTexture upload(TextureDesc dst, std::span<const std::byte> bytes);
+        void upload(TextureDesc dst, std::span<const std::byte> bytes);
         template<std::ranges::contiguous_range Range> requires std::is_trivially_copyable_v<std::ranges::range_value_t<Range>>
-        GraphTexture upload(TextureDesc dst, const Range& range) { return upload(dst, std::span<const std::byte>(std::as_bytes(std::span(range)))); }
+        void upload(TextureDesc dst, const Range& range) { upload(dst, std::span<const std::byte>(std::as_bytes(std::span(range)))); }
 
         template<std::ranges::contiguous_range Range> requires std::is_trivially_copyable_v<std::ranges::range_value_t<Range>>
-        GraphBuffer update(GraphBuffer buffer, const Range& range, size_t dstOffset = 0) { return update(buffer, std::span<const std::byte>(std::as_bytes(std::span(range))), dstOffset); }
+        void update(GraphBuffer buffer, const Range& range, size_t dstOffset = 0) { update(buffer, std::span<const std::byte>(std::as_bytes(std::span(range))), dstOffset); }
         template<typename T> requires (std::is_trivially_copyable_v<T> && !std::ranges::range<T>)
-        GraphBuffer update(GraphBuffer buffer, const T& value, size_t dstOffset = 0) { return update(buffer, std::span<const std::byte>(std::as_bytes(std::span(&value, 1))), dstOffset); }
+        void update(GraphBuffer buffer, const T& value, size_t dstOffset = 0) { update(buffer, std::span<const std::byte>(std::as_bytes(std::span(&value, 1))), dstOffset); }
         template<std::ranges::contiguous_range Range> requires std::is_trivially_copyable_v<std::ranges::range_value_t<Range>>
-        GraphBuffer upload(GraphBuffer buffer, const Range& range, size_t dstOffset = 0) { return upload(buffer, std::span<const std::byte>(std::as_bytes(std::span(range))), dstOffset); }
+        void upload(GraphBuffer buffer, const Range& range, size_t dstOffset = 0) { upload(buffer, std::span<const std::byte>(std::as_bytes(std::span(range))), dstOffset); }
         template<typename T> requires (std::is_trivially_copyable_v<T> && !std::ranges::range<T>)
-        GraphBuffer upload(GraphBuffer buffer, const T& value, size_t dstOffset = 0) { return upload(buffer, std::span<const std::byte>(std::as_bytes(std::span(&value, 1))), dstOffset); }
+        void upload(GraphBuffer buffer, const T& value, size_t dstOffset = 0) { upload(buffer, std::span<const std::byte>(std::as_bytes(std::span(&value, 1))), dstOffset); }
         // inputs are every buffer the structure was created from, a TLAS also names the BLASes its instances point to
-        GraphAccelerationStructure build(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced = {});
+        void build(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced = {});
         // like build, keeps the topology and needs VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR
-        GraphAccelerationStructure refit(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced = {});
+        void refit(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced = {});
         // runs on the transfer queue, then async compute, then main, a blit needs main and asserts, a build skips the transfer queue
         void async() {
             this->base._passSource.async = true;
@@ -344,7 +321,7 @@ namespace mythril {
     private:
         TransferBuilder(RenderGraph& rGraph, const char* pName) :
             base(rGraph, pName, PassDesc::Type::Transfer) {}
-        GraphAccelerationStructure declareBuild(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced, bool refit);
+        void declareBuild(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced, bool refit);
         BasePassBuilder base;
         friend class RenderGraph;
     };
@@ -369,11 +346,10 @@ namespace mythril {
             bool async = true;
             // an ALL_COMMANDS barrier between every pass
             bool fullBarriers = false;
-            // schedule in declaration order and assert when that order breaks a dependency
             bool declaredOrder = false;
             bool operator==(const Options&) const = default;
         };
-        RenderGraph();
+        explicit RenderGraph(CTX& rCtx);
         ~RenderGraph();
         RenderGraph(const RenderGraph&) = delete;
         RenderGraph& operator=(const RenderGraph&) = delete;
@@ -405,33 +381,33 @@ namespace mythril {
             addPass<Data, TransferCmd, TransferBuilder>(pName, setup, execute);
         }
         // compile is where ALL of the overhead should be, all data stored during setup is now translated into pieces that are easier to direct with
-        void compile(CTX& rCtx);
+        void compile();
 
         // records, submits, and presents the frame, acquire and present only happen when a surviving pass uses backBuffer()
         // a valid timestamps pool gets a begin/end pair per merge group at firstQuery + 2 * mergeGroup, host reset after acquire
-        SubmitHandle execute(CTX& rCtx, QueryPoolHandle timestamps = {}, uint32_t firstQuery = 0);
+        SubmitHandle execute(QueryPoolHandle timestamps = {}, uint32_t firstQuery = 0);
 
         void reset();
 
         // owned by the graph, created at compile with the usage its surviving passes need
         [[nodiscard]] GraphTexture createTexture(GraphTextureSpec spec);
         // owned by the graph and created now, contents stay across frames, code outside the graph needs exportTexture
-        [[nodiscard]] GraphTexture createPersistentTexture(CTX& rCtx, const PersistentTextureSpec& spec);
+        [[nodiscard]] GraphTexture createPersistentTexture(const PersistentTextureSpec& spec);
         // a persistent or imported texture, the graph keeps owning a persistent one
         [[nodiscard]] TextureHandle exportTexture(GraphTexture texture) const;
         // non-owning, the caller keeps the texture alive for the graph's lifetime, importing the same texture twice returns the same id
-        [[nodiscard]] GraphTexture importTexture(const Texture& texture);
-        [[nodiscard]] GraphTexture importTexture(const Texture& texture, const ExternalAccess& external);
+        [[nodiscard]] GraphTexture importTextureEXT(const Texture& texture);
+        [[nodiscard]] GraphTexture importTextureEXT(const Texture& texture, const ExternalAccess& external);
         // whichever swapchain image is current when the graph records
         [[nodiscard]] GraphTexture backBuffer();
         // owned by the graph and created now, contents stay across frames, code outside the graph needs exportBuffer
-        [[nodiscard]] GraphBuffer createBuffer(CTX& rCtx, const GraphBufferSpec& spec);
+        [[nodiscard]] GraphBuffer createBuffer(const GraphBufferSpec& spec);
         // the graph keeps owning the buffer, the handle is valid for the graph's lifetime
         [[nodiscard]] BufferHandle exportBuffer(GraphBuffer buffer) const;
         // non-owning, for a buffer something outside the graph creates or owns, importing it twice returns the same id
-        [[nodiscard]] GraphBuffer importBuffer(const Buffer& buffer);
-        [[nodiscard]] GraphBuffer importBuffer(const Buffer& buffer, const ExternalAccess& external);
-        // non-owning like importBuffer, its storage and scratch buffers become graph buffers
+        [[nodiscard]] GraphBuffer importBufferEXT(const Buffer& buffer);
+        [[nodiscard]] GraphBuffer importBufferEXT(const Buffer& buffer, const ExternalAccess& external);
+        // non-owning like importBufferEXT, its storage and scratch buffers become graph buffers
         [[nodiscard]] GraphAccelerationStructure importAccelerationStructure(const AccelerationStructure& structure);
 
         void setOptions(const Options& options) { _options = options; }
@@ -470,14 +446,12 @@ namespace mythril {
             builder.base._passSource.execute = &bound;
             addPassDesc(std::move(builder.base._passSource));
         }
-        GraphTexture readVersion(const PassDesc& pass, GraphTexture texture) const;
-        GraphTexture writeVersion(const PassDesc& pass, GraphTexture texture);
-        GraphBuffer readVersion(const PassDesc& pass, GraphBuffer buffer) const;
-        GraphBuffer writeVersion(const PassDesc& pass, GraphBuffer buffer);
+        uint32_t useVersion(GraphTexture texture, bool write);
+        uint32_t useVersion(GraphBuffer buffer, bool write);
         BufferHandle handleOf(GraphBuffer buffer) const;
         GraphBuffer storageOf(GraphAccelerationStructure structure) const;
         const std::vector<uint32_t>& producersOf(uint32_t id) const;
-        std::optional<uint32_t> producerOf(GraphBuffer buffer) const;
+        std::optional<uint32_t> producerOf(uint32_t id, uint32_t version) const;
         std::string_view nameOf(GraphTexture texture) const;
         uint32_t mipCountOf(GraphTexture texture) const;
         void addPassDesc(PassDesc&& desc);
@@ -500,7 +474,7 @@ namespace mythril {
         void RecordImageUpload(CommandBuffer& cmd, const CompiledPass& pass, const ImageUploadOp& op) const;
         static void RecordGenerateMips(VkCommandBuffer cmd, const CompiledPass& pass, const detail::AllocatedTexture& tex, Dimensions used);
         TextureShape shapeOf(const CTX& rCtx, GraphTexture texture) const;
-        void planResourceAccess(const CTX& rCtx, const TextureDesc& texDesc, VkImageLayout desiredLayout, const StageAccess& dstMask, CompiledPass& outPass, const PassDesc& pass, bool keepsContents) const;
+        void planResourceAccess(const CTX& rCtx, const TextureDesc& texDesc, uint32_t version, VkImageLayout desiredLayout, const StageAccess& dstMask, CompiledPass& outPass, const PassDesc& pass, bool keepsContents) const;
         static const ImmediateCommands& ImmOf(const CTX& rCtx, QueueAffinity queue);
         // stages a barrier source may name on a queue outside the graphics family, a source from another queue is already covered by its semaphore
         static StageAccess ClampToQueue(const CTX& rCtx, QueueAffinity queue, StageAccess mask);
@@ -521,6 +495,7 @@ namespace mythril {
         // producers[id][v - 1] is the pass that produced version v this frame
         std::vector<std::vector<uint32_t>> _textureProducers;
         std::vector<std::vector<uint32_t>> _bufferProducers;
+        CTX* _pCtx;
         Options _options;
         struct ExtentState {
             // nullopt follows the swapchain

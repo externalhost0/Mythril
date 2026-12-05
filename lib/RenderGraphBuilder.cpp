@@ -35,18 +35,17 @@
 namespace mythril {
     using namespace detail;
 #ifdef DEBUG
-    RenderGraph::RenderGraph() :
+    RenderGraph::RenderGraph(CTX& rCtx) :
+        _pCtx(&rCtx),
         _debug(std::make_unique<DebugState>()) {}
 #else
-    RenderGraph::RenderGraph() = default;
+    RenderGraph::RenderGraph(CTX& rCtx) :
+        _pCtx(&rCtx) {}
 #endif
     RenderGraph::~RenderGraph() = default;
     RenderGraph::RenderGraph(RenderGraph&&) noexcept = default;
     RenderGraph& RenderGraph::operator=(RenderGraph&&) noexcept = default;
 
-    static GraphTexture BaseOf(const GraphTexture texture) {
-        return GraphTextureAccess::make(IdOf(texture));
-    }
     static bool IsBackBuffer(const std::vector<GraphResource>& textures, const GraphTexture texture) {
         return std::holds_alternative<SwapchainTexture>(ResourceOf(textures, texture).source);
     }
@@ -74,8 +73,8 @@ namespace mythril {
         return { shape.used, shape.dimensions };
     }
 
-    GraphTexture RenderGraph::importTexture(const Texture& texture) {
-        ASSERT_MSG(texture.valid(), "RenderGraph::importTexture called with an invalid texture.");
+    GraphTexture RenderGraph::importTextureEXT(const Texture& texture) {
+        ASSERT_MSG(texture.valid(), "RenderGraph::importTextureEXT called with an invalid texture.");
         ASSERT_MSG(!texture.getContext()->isSwapchainTexture(texture.handle()), "Swapchain images are not imported, use RenderGraph::backBuffer().");
         for (uint32_t i = 0; i < _textures.size(); ++i) {
             if (const auto* imported = std::get_if<ImportedTexture>(&_textures[i].source); imported && imported->handle == texture.handle())
@@ -86,7 +85,8 @@ namespace mythril {
         return GraphTexture{ static_cast<uint32_t>(_textures.size() - 1) };
     }
 
-    GraphTexture RenderGraph::createPersistentTexture(CTX& rCtx, const PersistentTextureSpec& spec) {
+    GraphTexture RenderGraph::createPersistentTexture(const PersistentTextureSpec& spec) {
+        CTX& rCtx = *_pCtx;
         VkFormatProperties properties{};
         vkGetPhysicalDeviceFormatProperties(rCtx._vkPhysicalDevice, spec.format, &properties);
         const VkFormatFeatureFlags features = properties.optimalTilingFeatures;
@@ -121,19 +121,19 @@ namespace mythril {
         return imported ? imported->handle : TextureHandle{};
     }
 
-    GraphTexture RenderGraph::importTexture(const Texture& texture, const ExternalAccess& external) {
-        const GraphTexture imported = importTexture(texture);
+    GraphTexture RenderGraph::importTextureEXT(const Texture& texture, const ExternalAccess& external) {
+        const GraphTexture imported = importTextureEXT(texture);
         _textures[IdOf(imported)].external = external;
         return imported;
     }
-    GraphBuffer RenderGraph::importBuffer(const Buffer& buffer, const ExternalAccess& external) {
-        const GraphBuffer imported = importBuffer(buffer);
+    GraphBuffer RenderGraph::importBufferEXT(const Buffer& buffer, const ExternalAccess& external) {
+        const GraphBuffer imported = importBufferEXT(buffer);
         _buffers[GraphBufferAccess::index(imported)].external = external;
         return imported;
     }
 
-    GraphBuffer RenderGraph::importBuffer(const Buffer& buffer) {
-        ASSERT_MSG(buffer.valid(), "RenderGraph::importBuffer called with an invalid buffer.");
+    GraphBuffer RenderGraph::importBufferEXT(const Buffer& buffer) {
+        ASSERT_MSG(buffer.valid(), "RenderGraph::importBufferEXT called with an invalid buffer.");
         for (uint32_t i = 0; i < _buffers.size(); ++i) {
             if (_buffers[i].handle == buffer.handle())
                 return GraphBuffer{ i };
@@ -143,7 +143,8 @@ namespace mythril {
         return GraphBuffer{ static_cast<uint32_t>(_buffers.size() - 1) };
     }
 
-    GraphBuffer RenderGraph::createBuffer(CTX& rCtx, const GraphBufferSpec& spec) {
+    GraphBuffer RenderGraph::createBuffer(const GraphBufferSpec& spec) {
+        CTX& rCtx = *_pCtx;
         Buffer owned = rCtx.createBuffer({
             .size = spec.size,
             .usage = BufferUsageBits_Index | BufferUsageBits_Storage | BufferUsageBits_Indirect,
@@ -164,9 +165,8 @@ namespace mythril {
         static const std::vector<uint32_t> kNoProducers;
         return id < _bufferProducers.size() ? _bufferProducers[id] : kNoProducers;
     }
-    std::optional<uint32_t> RenderGraph::producerOf(const GraphBuffer buffer) const {
-        const std::vector<uint32_t>& producers = producersOf(GraphBufferAccess::index(buffer));
-        const uint32_t version = GraphBufferAccess::version(buffer);
+    std::optional<uint32_t> RenderGraph::producerOf(const uint32_t id, const uint32_t version) const {
+        const std::vector<uint32_t>& producers = producersOf(id);
         if (version == 0 || version > producers.size())
             return std::nullopt;
         return producers[version - 1];
@@ -195,54 +195,31 @@ namespace mythril {
         return 1;
     }
 
-    // the pass being declared is pushed after its setup, so it takes the next index
-    static uint32_t MintVersion(std::vector<uint32_t>& producers, const uint32_t passIdx, const uint32_t version, const PassDesc& pass, const std::vector<PassDesc>& passes, const std::string_view name) {
-        const auto latest = static_cast<uint32_t>(producers.size());
-        if (!producers.empty() && producers.back() == passIdx && (version == latest || version + 1 == latest))
-            return latest;
-        ASSERT_PASS(version <= latest, pass, "writes version {} of '{}', which no pass produced this frame.", version, name);
-        ASSERT_PASS(version == latest, pass, "writes on top of version {} of '{}', but '{}' already did. Write on top of the version it produced, or only read the old one.", version, name, passes[producers[version]].name);
-        producers.push_back(passIdx);
-        return latest + 1;
+    static uint32_t UseVersion(std::vector<uint32_t>& producers, const uint32_t declaringPassIdx, const bool write) {
+        const bool producedHere = !producers.empty() && producers.back() == declaringPassIdx;
+        const auto before = static_cast<uint32_t>(producers.size() - producedHere);
+        if (write && !producedHere)
+            producers.push_back(declaringPassIdx);
+        return before;
     }
-    static void CheckReadVersion(const std::vector<uint32_t>& producers, const uint32_t version, const PassDesc& pass, const std::string_view name) {
-        ASSERT_PASS(version <= producers.size(), pass, "reads version {} of '{}', which no pass produced this frame.", version, name);
-    }
-    GraphTexture RenderGraph::readVersion(const PassDesc& pass, const GraphTexture texture) const {
-        ResourceOf(_textures, texture);
-        static const std::vector<uint32_t> kNoProducers;
-        CheckReadVersion(IdOf(texture) < _textureProducers.size() ? _textureProducers[IdOf(texture)] : kNoProducers, VersionOf(texture), pass, nameOf(texture));
-        return texture;
-    }
-    GraphTexture RenderGraph::writeVersion(const PassDesc& pass, const GraphTexture texture) {
+    uint32_t RenderGraph::useVersion(const GraphTexture texture, const bool write) {
         ResourceOf(_textures, texture);
         if (_textureProducers.size() < _textures.size())
             _textureProducers.resize(_textures.size());
-        const uint32_t version = MintVersion(_textureProducers[IdOf(texture)], static_cast<uint32_t>(_passDescriptions.size()), VersionOf(texture), pass, _passDescriptions, nameOf(texture));
-        return GraphTextureAccess::make(IdOf(texture), version);
+        return UseVersion(_textureProducers[IdOf(texture)], static_cast<uint32_t>(_passDescriptions.size()), write);
     }
-    GraphBuffer RenderGraph::readVersion(const PassDesc& pass, const GraphBuffer buffer) const {
+    uint32_t RenderGraph::useVersion(const GraphBuffer buffer, const bool write) {
         handleOf(buffer);
-        const uint32_t id = GraphBufferAccess::index(buffer);
-        CheckReadVersion(producersOf(id), GraphBufferAccess::version(buffer), pass, _buffers[id].debugName);
-        return buffer;
-    }
-    GraphBuffer RenderGraph::writeVersion(const PassDesc& pass, const GraphBuffer buffer) {
-        handleOf(buffer);
-        const uint32_t id = GraphBufferAccess::index(buffer);
         if (_bufferProducers.size() < _buffers.size())
             _bufferProducers.resize(_buffers.size());
-        const uint32_t version = MintVersion(_bufferProducers[id], static_cast<uint32_t>(_passDescriptions.size()), GraphBufferAccess::version(buffer), pass, _passDescriptions, _buffers[id].debugName);
-        return GraphBufferAccess::make(id, version);
+        return UseVersion(_bufferProducers[GraphBufferAccess::index(buffer)], static_cast<uint32_t>(_passDescriptions.size()), write);
     }
 
-    GraphTexture BasePassBuilder::dependency(const TextureDesc& texDesc, const TextureAccess access) {
-        _passSource.textureDependencyOperations.emplace_back(texDesc, access);
-        return isWrite(access) ? _rGraph.writeVersion(_passSource, texDesc.texture) : _rGraph.readVersion(_passSource, texDesc.texture);
+    void BasePassBuilder::dependency(const TextureDesc& texDesc, const TextureAccess access) {
+        _passSource.textureDependencyOperations.push_back({ texDesc, access, _rGraph.useVersion(texDesc.texture, isWrite(access)) });
     }
-    GraphBuffer BasePassBuilder::declare(const GraphBuffer buffer, const BufferAccess access) {
-        _passSource.bufferDependencyOperations.push_back({ buffer, _rGraph.handleOf(buffer), access });
-        return isWrite(access) ? _rGraph.writeVersion(_passSource, buffer) : _rGraph.readVersion(_passSource, buffer);
+    void BasePassBuilder::declare(const GraphBuffer buffer, const BufferAccess access) {
+        _passSource.bufferDependencyOperations.push_back({ buffer, _rGraph.handleOf(buffer), access, _rGraph.useVersion(buffer, isWrite(access)) });
     }
     DeviceAddress BasePassBuilder::gpuAddress(const GraphBuffer buffer, const size_t offset) const {
         const BufferHandle handle = _rGraph.handleOf(buffer);
@@ -251,34 +228,29 @@ namespace mythril {
         ASSERT_PASS(resource.address, _passSource, "takes the address of buffer '{}', which has no device address.", resource.debugName);
         return { resource.address + offset };
     }
-    GraphBuffer BasePassBuilder::dependency(const GraphBuffer buffer, const BufferAccess access) {
+    void BasePassBuilder::dependency(const GraphBuffer buffer, const BufferAccess access) {
         ASSERT_PASS(!IsStructureAccess(access), _passSource, "declares buffer '{}' with an acceleration structure access. Import the structure with importAccelerationStructure and declare that.", _rGraph._buffers[GraphBufferAccess::index(buffer)].debugName);
-        return declare(buffer, access);
+        declare(buffer, access);
     }
-    void BasePassBuilder::readDependencies(const std::span<const GraphTexture> textures, const TextureAccess access) {
-        ASSERT_PASS(!isWrite(access), _passSource, "writes through a const texture array, which cannot take the new versions. Pass a mutable array.");
-        for (const GraphTexture texture: textures)
-            dependency(texture, access);
-    }
-    void BasePassBuilder::attachment(GraphTexture& texture, const AttachmentOptions& options) {
+    void BasePassBuilder::attachment(const GraphTexture texture, const AttachmentOptions& options) {
         _passSource.attachmentOperations.push_back({
             .texDesc = TextureDesc{ texture },
             .clearValue = options.clearValue,
             .loadOp = options.loadOp,
             .storeOp = options.storeOp,
+            .version = _rGraph.useVersion(texture, true),
         });
-        texture = _rGraph.writeVersion(_passSource, texture);
     }
-    void BasePassBuilder::attachment(GraphTexture& texture, GraphTexture& resolve, const AttachmentOptions& options) {
+    void BasePassBuilder::attachment(const GraphTexture texture, const GraphTexture resolve, const AttachmentOptions& options) {
         _passSource.attachmentOperations.push_back({
             .texDesc = TextureDesc{ texture },
             .clearValue = options.clearValue,
             .loadOp = options.loadOp,
             .storeOp = options.storeOp,
             .resolveTexDesc = TextureDesc{ resolve },
+            .version = _rGraph.useVersion(texture, true),
+            .resolveVersion = _rGraph.useVersion(resolve, true),
         });
-        texture = _rGraph.writeVersion(_passSource, texture);
-        resolve = _rGraph.writeVersion(_passSource, resolve);
     }
 
     GraphTexture RenderGraph::createTexture(GraphTextureSpec spec) {
@@ -340,45 +312,40 @@ namespace mythril {
         ASSERT_MSG(!_passSource.name.empty(), "A pass needs a non empty name.");
     }
 
-    GraphTexture TransferBuilder::blit(TextureDesc src, TextureDesc dst) {
+    void TransferBuilder::blit(TextureDesc src, TextureDesc dst) {
         base.dependency(src, TextureAccess::TransferRead);
-        const GraphTexture out = base.dependency(dst, TextureAccess::TransferWrite);
+        base.dependency(dst, TextureAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(BlitOp{ src.texture, dst.texture });
-        return out;
     }
-    GraphTexture TransferBuilder::copy(TextureDesc src, TextureDesc dst) {
+    void TransferBuilder::copy(TextureDesc src, TextureDesc dst) {
         base.dependency(src, TextureAccess::TransferRead);
-        const GraphTexture out = base.dependency(dst, TextureAccess::TransferWrite);
+        base.dependency(dst, TextureAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(CopyOp{ src.texture, dst.texture });
-        return out;
     }
 
-    GraphBuffer TransferBuilder::copy(const GraphBuffer src, const GraphBuffer dst) {
+    void TransferBuilder::copy(const GraphBuffer src, const GraphBuffer dst) {
         ASSERT_PASS(base._rGraph.handleOf(src) != base._rGraph.handleOf(dst), base._passSource, "TransferBuilder::copy: source and destination are the same buffer.");
         base.dependency(src, BufferAccess::TransferRead);
-        const GraphBuffer out = base.dependency(dst, BufferAccess::TransferWrite);
+        base.dependency(dst, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(BufferCopyOp{ base._rGraph.handleOf(src), base._rGraph.handleOf(dst) });
-        return out;
     }
-    GraphBuffer TransferBuilder::readback(const TextureDesc src, const GraphBuffer dst) {
+    void TransferBuilder::readback(const TextureDesc src, const GraphBuffer dst) {
         ASSERT_PASS(src.numLevels.value_or(1) == 1, base._passSource, "TransferBuilder::readback copies one mip level, pick it with baseLevel.");
         TextureDesc oneMip = src;
         oneMip.baseLevel = src.baseLevel.value_or(0);
         base.dependency(oneMip, TextureAccess::TransferRead);
-        const GraphBuffer out = base.dependency(dst, BufferAccess::TransferWrite);
+        base.dependency(dst, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(ReadbackOp{ oneMip, base._rGraph.handleOf(dst) });
-        return out;
     }
-    GraphTexture TransferBuilder::upload(const TextureDesc dst, const std::span<const std::byte> bytes) {
+    void TransferBuilder::upload(const TextureDesc dst, const std::span<const std::byte> bytes) {
         ASSERT_PASS(!bytes.empty(), base._passSource, "TransferBuilder::upload size must be greater than 0.");
         ASSERT_PASS(dst.numLevels.value_or(1) == 1, base._passSource, "TransferBuilder::upload writes one mip level, pick it with baseLevel.");
         TextureDesc oneMip = dst;
         oneMip.baseLevel = dst.baseLevel.value_or(0);
-        const GraphTexture out = base.dependency(oneMip, TextureAccess::TransferWrite);
+        base.dependency(oneMip, TextureAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(ImageUploadOp{ oneMip, base._rGraph._arena.copy(bytes) });
-        return out;
     }
-    GraphTexture TransferBuilder::generateMipmaps(const GraphTexture texture) {
+    void TransferBuilder::generateMipmaps(const GraphTexture texture) {
         const uint32_t numMips = base._rGraph.mipCountOf(texture);
         ASSERT_PASS(numMips > 1, base._passSource, "TransferBuilder::generateMipmaps: '{}' has only one mip level.", base._rGraph.nameOf(texture));
         TextureDesc top{ texture };
@@ -387,32 +354,29 @@ namespace mythril {
         rest.baseLevel = 1;
         rest.numLevels = numMips - 1;
         base.dependency(top, TextureAccess::TransferRead);
-        const GraphTexture out = base.dependency(rest, TextureAccess::TransferWrite);
+        base.dependency(rest, TextureAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(GenerateMipsOp{ texture });
-        return out;
     }
-    GraphTexture TransferBuilder::dependency(const TextureDesc& texDesc, const TextureAccess access) {
+    void TransferBuilder::dependency(const TextureDesc& texDesc, const TextureAccess access) {
         ASSERT_PASS(access == TextureAccess::TransferRead || access == TextureAccess::TransferWrite, base._passSource, "a transfer pass only declares transfer accesses.");
-        return base.dependency(texDesc, access);
+        base.dependency(texDesc, access);
     }
-    GraphBuffer TransferBuilder::dependency(const GraphBuffer buffer, const BufferAccess access) {
+    void TransferBuilder::dependency(const GraphBuffer buffer, const BufferAccess access) {
         ASSERT_PASS(access == BufferAccess::TransferRead || access == BufferAccess::TransferWrite, base._passSource, "a transfer pass only declares transfer accesses.");
-        return base.dependency(buffer, access);
+        base.dependency(buffer, access);
     }
 
-    GraphBuffer TransferBuilder::update(const GraphBuffer buffer, const std::span<const std::byte> bytes, const size_t dstOffset) {
+    void TransferBuilder::update(const GraphBuffer buffer, const std::span<const std::byte> bytes, const size_t dstOffset) {
         ASSERT_PASS(!bytes.empty() && bytes.size() <= 65536, base._passSource, "TransferBuilder::update requires 0 < size <= 65'536 (64KB). Please call TransferBuilder::upload instead!");
         ASSERT_PASS(bytes.size() % 4 == 0, base._passSource, "TransferBuilder::update size must be a multiple of 4 bytes.");
         ASSERT_PASS(dstOffset % 4 == 0, base._passSource, "TransferBuilder::update offset must be a multiple of 4 bytes.");
-        const GraphBuffer out = base.dependency(buffer, BufferAccess::TransferWrite);
+        base.dependency(buffer, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(UpdateOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph._arena.copy(bytes) });
-        return out;
     }
-    GraphBuffer TransferBuilder::upload(const GraphBuffer buffer, const std::span<const std::byte> bytes, const size_t dstOffset) {
+    void TransferBuilder::upload(const GraphBuffer buffer, const std::span<const std::byte> bytes, const size_t dstOffset) {
         ASSERT_PASS(!bytes.empty(), base._passSource, "TransferBuilder::upload size must be greater than 0.");
-        const GraphBuffer out = base.dependency(buffer, BufferAccess::TransferWrite);
+        base.dependency(buffer, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(UploadOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph._arena.copy(bytes) });
-        return out;
     }
 
     void RenderGraph::addPassDesc(PassDesc&& desc) {
@@ -659,7 +623,7 @@ namespace mythril {
 
     static AttachmentTarget PlanAttachmentTarget(const TextureDesc& texDesc, const TextureShape& shape, const PassDesc& pass) {
         return {
-            .resource = BaseOf(texDesc.texture),
+            .resource = texDesc.texture,
             .range = ResolveSubresourceRange(texDesc, shape, pass),
             .subresourceView = texDesc.baseLayer.has_value() || texDesc.baseLevel.has_value() || texDesc.numLayers.has_value() || texDesc.numLevels.has_value(),
         };
@@ -724,11 +688,11 @@ namespace mythril {
         }
         UNREACHABLE("Unsupported TextureAccess value.");
     }
-    void RenderGraph::planResourceAccess(const CTX& rCtx, const TextureDesc& texDesc, VkImageLayout desiredLayout, const StageAccess& dstMask, CompiledPass& outPass, const PassDesc& pass, const bool keepsContents) const {
+    void RenderGraph::planResourceAccess(const CTX& rCtx, const TextureDesc& texDesc, const uint32_t version, VkImageLayout desiredLayout, const StageAccess& dstMask, CompiledPass& outPass, const PassDesc& pass, const bool keepsContents) const {
         const SubresourceRange range = ResolveSubresourceRange(texDesc, shapeOf(rCtx, texDesc.texture), pass);
-        const bool firstDeclaredVersion = VersionOf(texDesc.texture) == 0 && std::holds_alternative<DeclaredTexture>(ResourceOf(_textures, texDesc.texture).source);
+        const bool firstDeclaredVersion = version == 0 && std::holds_alternative<DeclaredTexture>(ResourceOf(_textures, texDesc.texture).source);
         outPass.imageBarriers.push_back({
-            .resource = BaseOf(texDesc.texture),
+            .resource = texDesc.texture,
             .range = range,
             .dstLayout = desiredLayout,
             .dstMask = dstMask,
@@ -741,12 +705,12 @@ namespace mythril {
         outPass.imageBarriers.reserve(passDesc.textureDependencyOperations.size() + passDesc.attachmentOperations.size());
         outPass.bufferBarriers.reserve(passDesc.bufferDependencyOperations.size());
         for (const TextureDependencyDesc& dependency_desc: passDesc.textureDependencyOperations) {
-            planResourceAccess(rCtx, dependency_desc.texDesc, GetTextureLayout(dependency_desc.access), GetTextureStageAccess(dependency_desc.access, passDesc.type), outPass, passDesc, true);
+            planResourceAccess(rCtx, dependency_desc.texDesc, dependency_desc.version, GetTextureLayout(dependency_desc.access), GetTextureStageAccess(dependency_desc.access, passDesc.type), outPass, passDesc, true);
         }
         for (const AttachmentDesc& attachment_desc: passDesc.attachmentOperations) {
             const TextureShape shape = shapeOf(rCtx, attachment_desc.texDesc.texture);
             const VkImageLayout layout = vkutil::IsFormatDepth(shape.format) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            planResourceAccess(rCtx, attachment_desc.texDesc, layout, vkutil::GetPipelineStageAccess(layout), outPass, passDesc, attachment_desc.loadOp == LoadOp::LOAD);
+            planResourceAccess(rCtx, attachment_desc.texDesc, attachment_desc.version, layout, vkutil::GetPipelineStageAccess(layout), outPass, passDesc, attachment_desc.loadOp == LoadOp::LOAD);
 
             if (attachment_desc.resolveTexDesc.has_value()) {
                 // resolves always write in color attachment output, even for depth/stencil
@@ -754,7 +718,7 @@ namespace mythril {
                     .stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                     .access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 };
-                planResourceAccess(rCtx, attachment_desc.resolveTexDesc.value(), layout, resolveMask, outPass, passDesc, false);
+                planResourceAccess(rCtx, attachment_desc.resolveTexDesc.value(), attachment_desc.resolveVersion, layout, resolveMask, outPass, passDesc, false);
             }
         }
         for (const BufferDependencyDesc& dependency_desc: passDesc.bufferDependencyOperations)
@@ -976,12 +940,12 @@ namespace mythril {
 
         void add(const PassDesc& desc) {
             for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-                attachments.insert(BaseOf(attachment.texDesc.texture));
+                attachments.insert(attachment.texDesc.texture);
                 if (attachment.resolveTexDesc.has_value())
-                    attachments.insert(BaseOf(attachment.resolveTexDesc->texture));
+                    attachments.insert(attachment.resolveTexDesc->texture);
             }
             for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-                textures[BaseOf(dependency.texDesc.texture)] |= isWrite(dependency.access);
+                textures[dependency.texDesc.texture] |= isWrite(dependency.access);
             for (const BufferDependencyDesc& dependency: desc.bufferDependencyOperations)
                 buffers[dependency.handle] |= isWrite(dependency.access);
         }
@@ -990,12 +954,12 @@ namespace mythril {
     static std::vector<GraphTexture> SortedDeclaredTextures(const PassDesc& desc) {
         std::vector<GraphTexture> declared;
         for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-            declared.push_back(BaseOf(attachment.texDesc.texture));
+            declared.push_back(attachment.texDesc.texture);
             if (attachment.resolveTexDesc.has_value())
-                declared.push_back(BaseOf(attachment.resolveTexDesc->texture));
+                declared.push_back(attachment.resolveTexDesc->texture);
         }
         for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-            declared.push_back(BaseOf(dependency.texDesc.texture));
+            declared.push_back(dependency.texDesc.texture);
         std::ranges::sort(declared, {}, IdOf);
         const auto [first, last] = std::ranges::unique(declared);
         declared.erase(first, last);
@@ -1194,8 +1158,9 @@ namespace mythril {
         return { type };
     }
 
-    void RenderGraph::compile(CTX& rCtx) {
+    void RenderGraph::compile() {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_RENDERGRAPH);
+        CTX& rCtx = *_pCtx;
 #ifdef DEBUG
         ASSERT_MSG(_debug, "RenderGraph::compile called on a moved-from graph.");
 #endif
@@ -1304,17 +1269,7 @@ namespace mythril {
         const ScheduleResult scheduled = SchedulePasses(std::span<const ScheduleNode>(nodes), _options.declaredOrder, _options.merge, [&](const std::span<const uint32_t> group, const uint32_t candidate) {
             return TryMergeInto(records[group.front()], records[candidate]);
         });
-#ifdef DEBUG
-        if (!scheduled.blocked.empty()) {
-            const PassDesc& blocked = _passDescriptions[culled_order[scheduled.blocked.front()]];
-            std::string names;
-            for (const uint32_t node: scheduled.blocked)
-                names += (names.empty() ? "'" : ", '") + _passDescriptions[culled_order[node]].name + "'";
-            ASSERT_PASS(!_options.declaredOrder, blocked, "is declared before a pass it depends on, so Options::declaredOrder cannot schedule it. Declare it after its dependencies.");
-            ASSERT_PASS(false, blocked, "is in a dependency cycle with {}. A pass reads an old version that a later pass's input depends on, copy it or reorder the writes.", names);
-        }
-#endif
-        ASSERT_MSG(scheduled.blocked.empty(), "RenderGraph could not schedule every pass.");
+        ASSERT_MSG(scheduled.blocked.empty(), "RenderGraph could not schedule every pass, but every edge points to an earlier declared pass, so this is a RenderGraph bug.");
 
 #ifdef DEBUG
         const bool logMerges = !_debug->hasReportedCompile;
@@ -2047,8 +2002,9 @@ namespace mythril {
         return out;
     }
 
-    SubmitHandle RenderGraph::execute(CTX& rCtx, const QueryPoolHandle timestamps, const uint32_t firstQuery) {
+    SubmitHandle RenderGraph::execute(const QueryPoolHandle timestamps, const uint32_t firstQuery) {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_RENDERGRAPH);
+        CTX& rCtx = *_pCtx;
         ASSERT_MSG(!rCtx._currentCommandBuffer._graph, "You cannot call RenderGraph::execute inside an execution callback!");
         ASSERT_MSG(_hasCompiled, "RenderGraph must be compiled before it can be executed!");
         ASSERT_MSG(_extents == _compiledExtents, "setExtent or reserveExtent was called between compile and execute, call them before compile.");

@@ -79,8 +79,8 @@ TEST_CASE("every push block and pointee field reaches the GPU where the generate
         .debugName = "Round Trip Pipeline",
     });
 
-    mythril::RenderGraph graph;
-    const mythril::GraphBuffer rgPointee = graph.createBuffer(*ctx, {
+    mythril::RenderGraph graph(*ctx);
+    const mythril::GraphBuffer rgPointee = graph.createBuffer({
         .initialData = pointee,
         .debugName = "Round Trip Pointee",
     });
@@ -90,7 +90,7 @@ TEST_CASE("every push block and pointee field reaches the GPU where the generate
         .usage = mythril::BufferUsageBits_Storage,
         .debugName = "Round Trip Out",
     });
-    const mythril::GraphBuffer rgOut = graph.importBuffer(outBuffer);
+    const mythril::GraphBuffer rgOut = graph.importBufferEXT(outBuffer);
     graph.addComputePass<RoundTripPass>("round trip", [&](mythril::ComputePassBuilder& b, RoundTripPass& d) {
         b.dependency(rgPointee, mythril::BufferAccess::ShaderRead);
         b.dependency(rgOut, mythril::BufferAccess::ShaderWrite);
@@ -104,8 +104,8 @@ TEST_CASE("every push block and pointee field reaches the GPU where the generate
             cmd.cmdPushConstants(d.push);
             cmd.cmdDispatchThreadGroup({ 1, 1, 1 });
         });
-    graph.compile(*ctx);
-    graph.execute(*ctx);
+    graph.compile();
+    graph.execute();
     ctx->waitIdle();
 
     std::vector<uint32_t> got(values.expected.size());

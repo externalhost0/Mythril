@@ -13,8 +13,8 @@ namespace mythril {
     GraphAccelerationStructure RenderGraph::importAccelerationStructure(const AccelerationStructure& structure) {
         ASSERT_MSG(structure.valid(), "RenderGraph::importAccelerationStructure called with an invalid acceleration structure.");
         const AllocatedAccelerationStructure& live = *structure.getContext()->_accelerationStructurePool.get(structure.handle());
-        const GraphBuffer scratch = importBuffer(live._scratchBuffer);
-        const GraphBuffer storage = importBuffer(live._buffer);
+        const GraphBuffer scratch = importBufferEXT(live._scratchBuffer);
+        const GraphBuffer storage = importBufferEXT(live._buffer);
         GraphBufferResource& resource = _buffers[GraphBufferAccess::index(storage)];
         if (resource.structure)
             return GraphAccelerationStructureAccess::make(GraphBufferAccess::index(storage));
@@ -35,39 +35,39 @@ namespace mythril {
     GraphBuffer RenderGraph::storageOf(const GraphAccelerationStructure structure) const {
         const uint32_t id = GraphAccelerationStructureAccess::index(structure);
         ASSERT_MSG(structure.valid() && id < _buffers.size() && _buffers[id].structure, "GraphAccelerationStructure does not belong to this RenderGraph.");
-        return GraphBufferAccess::make(id, GraphAccelerationStructureAccess::version(structure));
+        return GraphBufferAccess::make(id);
     }
 
-    GraphBuffer BasePassBuilder::declareOnce(const GraphBuffer buffer, const BufferAccess access) {
+    void BasePassBuilder::declareOnce(const GraphBuffer buffer, const BufferAccess access) {
         const BufferHandle handle = _rGraph.handleOf(buffer);
         const bool declared = std::ranges::any_of(_passSource.bufferDependencyOperations, [&](const BufferDependencyDesc& dependency) {
             return dependency.handle == handle && dependency.access == access;
         });
-        return declared ? buffer : declare(buffer, access);
+        if (!declared)
+            declare(buffer, access);
     }
-    GraphAccelerationStructure BasePassBuilder::dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access) {
+    void BasePassBuilder::dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access) {
         ASSERT_PASS(access == AccelerationStructureAccess::Read, _passSource, "declares an acceleration structure with an unknown access.");
         const GraphBuffer storage = _rGraph.storageOf(structure);
         declare(storage, BufferAccess::AccelerationStructureRead);
-        const std::optional<uint32_t> producer = _rGraph.producerOf(storage);
+        const std::optional<uint32_t> producer = _rGraph.producerOf(GraphBufferAccess::index(storage), _passSource.bufferDependencyOperations.back().version);
         if (!producer)
-            return structure;
+            return;
         // traversal also reads every BLAS the build of this TLAS version named
         const AccelerationStructureHandle handle = _rGraph._buffers[GraphBufferAccess::index(storage)].structure->handle;
         for (const TransferOp& op: _rGraph._passDescriptions[*producer].transferOps)
             if (const auto* build = std::get_if<AccelerationStructureBuildOp>(&op); build && build->structure == handle)
                 for (const GraphBuffer blas: build->instanced)
                     declareOnce(blas, BufferAccess::AccelerationStructureRead);
-        return structure;
     }
 
-    GraphAccelerationStructure TransferBuilder::build(const GraphAccelerationStructure structure, const std::span<const GraphBuffer> inputs, const std::span<const GraphAccelerationStructure> instanced) {
-        return declareBuild(structure, inputs, instanced, false);
+    void TransferBuilder::build(const GraphAccelerationStructure structure, const std::span<const GraphBuffer> inputs, const std::span<const GraphAccelerationStructure> instanced) {
+        declareBuild(structure, inputs, instanced, false);
     }
-    GraphAccelerationStructure TransferBuilder::refit(const GraphAccelerationStructure structure, const std::span<const GraphBuffer> inputs, const std::span<const GraphAccelerationStructure> instanced) {
-        return declareBuild(structure, inputs, instanced, true);
+    void TransferBuilder::refit(const GraphAccelerationStructure structure, const std::span<const GraphBuffer> inputs, const std::span<const GraphAccelerationStructure> instanced) {
+        declareBuild(structure, inputs, instanced, true);
     }
-    GraphAccelerationStructure TransferBuilder::declareBuild(const GraphAccelerationStructure structure, const std::span<const GraphBuffer> inputs, const std::span<const GraphAccelerationStructure> instanced, const bool refit) {
+    void TransferBuilder::declareBuild(const GraphAccelerationStructure structure, const std::span<const GraphBuffer> inputs, const std::span<const GraphAccelerationStructure> instanced, const bool refit) {
         RenderGraph& graph = base._rGraph;
         const PassDesc& pass = base._passSource;
         const GraphBuffer storage = graph.storageOf(structure);
@@ -102,10 +102,9 @@ namespace mythril {
             base.declareOnce(blasStorage, BufferAccess::AccelerationStructureBuildRead);
         }
         const uint32_t scratch = slot.scratch;
-        base.declare(GraphBufferAccess::make(scratch, static_cast<uint32_t>(graph.producersOf(scratch).size())), BufferAccess::AccelerationStructureScratch);
-        const GraphBuffer out = base.declare(storage, BufferAccess::AccelerationStructureBuildWrite);
+        base.declare(GraphBufferAccess::make(scratch), BufferAccess::AccelerationStructureScratch);
+        base.declare(storage, BufferAccess::AccelerationStructureBuildWrite);
         base._passSource.transferOps.emplace_back(AccelerationStructureBuildOp{ slot.handle, refit, std::move(blases) });
-        return GraphAccelerationStructureAccess::make(GraphBufferAccess::index(out), GraphBufferAccess::version(out));
     }
 
 #ifdef DEBUG

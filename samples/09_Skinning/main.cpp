@@ -326,26 +326,26 @@ int main() {
             .debugName = "Skinning Pipeline",
         });
 
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgVertices = graph.createBuffer(*ctx, {
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgVertices = graph.createBuffer({
             .size = sizeof(mythril::GPU::SkinnedVertex) * model.vertices.size(),
             .initialData = model.vertices,
             .debugName = "Skinned Vertex Buffer",
         });
-        const mythril::GraphBuffer rgIndices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgIndices = graph.createBuffer({
             .size = sizeof(uint32_t) * model.indices.size(),
             .initialData = model.indices,
             .debugName = "Skinned Index Buffer",
         });
-        const mythril::GraphBuffer rgJointMatrices = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgJointMatrices = graph.createBuffer({
             .size = sizeof(glm::mat4) * jointCount,
             .debugName = "Joint Matrix Palette",
         });
-        const mythril::GraphBuffer rgJointDualQuats = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgJointDualQuats = graph.createBuffer({
             .size = sizeof(mythril::GPU::DualQuat) * jointCount,
             .debugName = "Joint Dual Quaternion Palette",
         });
-        const mythril::GraphBuffer rgFrameData = graph.createBuffer(*ctx, {
+        const mythril::GraphBuffer rgFrameData = graph.createBuffer({
             .size = sizeof(mythril::GPU::FrameData),
             .debugName = "Frame Data Buffer",
         });
@@ -382,30 +382,25 @@ int main() {
             uint32_t selectedJoint = 0;
         };
         const auto buildGraph = [&] {
-            mythril::GraphBuffer jointMatrices = rgJointMatrices;
-            mythril::GraphBuffer jointDualQuats = rgJointDualQuats;
-            mythril::GraphBuffer frame = rgFrameData;
             graph.addTransferPass("per_frame_uploads", [&](mythril::TransferBuilder& b) {
-                jointMatrices = b.update(jointMatrices, pose.jointMatrices);
-                jointDualQuats = b.update(jointDualQuats, pose.jointDualQuats);
-                frame = b.update(frame, frameData);
+                b.update(rgJointMatrices, pose.jointMatrices);
+                b.update(rgJointDualQuats, pose.jointDualQuats);
+                b.update(rgFrameData, frameData);
             });
 
-            mythril::GraphTexture color = rgColorTarget;
-            mythril::GraphTexture depth = rgDepthTarget;
             graph.addGraphicsPass<SkinPass>("skinned geometry", [&](mythril::GraphicsPassBuilder& b, SkinPass& d) {
-                b.attachment(color, {
+                b.attachment(rgColorTarget, {
                     .clearValue = mythril::ClearValue::color(0.18f, 0.18f, 0.2f, 1.f),
                     .loadOp = mythril::LoadOp::CLEAR,
                     .storeOp = mythril::StoreOp::STORE,
                 });
-                b.attachment(depth, {
+                b.attachment(rgDepthTarget, {
                     .clearValue = mythril::ClearValue::depth(1.f, 0),
                     .loadOp = mythril::LoadOp::CLEAR,
                 });
-                b.dependency(jointMatrices, mythril::BufferAccess::ShaderRead);
-                b.dependency(jointDualQuats, mythril::BufferAccess::ShaderRead);
-                b.dependency(frame, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgJointMatrices, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgJointDualQuats, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgFrameData, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgVertices, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgIndices, mythril::BufferAccess::IndexRead);
                 d.pipeline = skinningPipeline.handle();
@@ -413,9 +408,9 @@ int main() {
                 d.indexCount = static_cast<uint32_t>(model.indices.size());
                 d.model = pose.globals[model.meshNode];
                 d.vertices = b.gpuAddress(rgVertices);
-                d.frame = b.gpuAddress(frame);
-                d.jointMatrices = b.gpuAddress(jointMatrices);
-                d.jointDualQuats = b.gpuAddress(jointDualQuats);
+                d.frame = b.gpuAddress(rgFrameData);
+                d.jointMatrices = b.gpuAddress(rgJointMatrices);
+                d.jointDualQuats = b.gpuAddress(rgJointDualQuats);
                 d.skinningMode = static_cast<uint32_t>(skinningMode);
                 d.viewMode = static_cast<uint32_t>(viewMode);
                 d.selectedJoint = static_cast<uint32_t>(selectedSlot);
@@ -439,7 +434,7 @@ int main() {
                 });
 
             graph.addGraphicsPass("gui", [&](mythril::GraphicsPassBuilder& b, mythril::NoPassData&) {
-                b.attachment(color, {
+                b.attachment(rgColorTarget, {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::STORE,
                 });
@@ -449,7 +444,7 @@ int main() {
                 });
 
             graph.addTransferPass("presentation", [&](mythril::TransferBuilder& b) {
-                b.blit(color, graph.backBuffer());
+                b.blit(rgColorTarget, graph.backBuffer());
             });
         };
 
@@ -599,8 +594,8 @@ int main() {
 
             graph.reset();
             buildGraph();
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

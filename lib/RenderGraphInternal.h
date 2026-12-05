@@ -30,18 +30,15 @@ namespace mythril {
 
     struct GraphTextureAccess {
         static constexpr uint32_t index(GraphTexture texture) { return texture._index; }
-        static constexpr uint32_t version(GraphTexture texture) { return texture._version; }
-        static constexpr GraphTexture make(const uint32_t index, const uint32_t version = 0) { return GraphTexture{ index, version }; }
+        static constexpr GraphTexture make(const uint32_t index) { return GraphTexture{ index }; }
     };
     struct GraphBufferAccess {
         static constexpr uint32_t index(GraphBuffer buffer) { return buffer._index; }
-        static constexpr uint32_t version(GraphBuffer buffer) { return buffer._version; }
-        static constexpr GraphBuffer make(const uint32_t index, const uint32_t version = 0) { return GraphBuffer{ index, version }; }
+        static constexpr GraphBuffer make(const uint32_t index) { return GraphBuffer{ index }; }
     };
     struct GraphAccelerationStructureAccess {
         static constexpr uint32_t index(GraphAccelerationStructure structure) { return structure._storageSlot; }
-        static constexpr uint32_t version(GraphAccelerationStructure structure) { return structure._version; }
-        static constexpr GraphAccelerationStructure make(const uint32_t index, const uint32_t version = 0) { return GraphAccelerationStructure{ index, version }; }
+        static constexpr GraphAccelerationStructure make(const uint32_t index) { return GraphAccelerationStructure{ index }; }
     };
     // ImGui::Image(GraphTexture) stores the graph id behind this tag, cmdDrawImGui swaps in the descriptor
     constexpr uint64_t kImGuiGraphTextureTag = 1ull << 63;
@@ -156,7 +153,6 @@ namespace mythril {
         std::optional<ExternalAccess> external;
     };
     inline uint32_t IdOf(const GraphTexture texture) { return GraphTextureAccess::index(texture); }
-    inline uint32_t VersionOf(const GraphTexture texture) { return GraphTextureAccess::version(texture); }
     inline const GraphResource& ResourceOf(const std::vector<GraphResource>& textures, const GraphTexture texture) {
         ASSERT_MSG(texture.valid() && IdOf(texture) < textures.size(), "GraphTexture does not belong to this RenderGraph.");
         return textures[IdOf(texture)];
@@ -436,18 +432,18 @@ namespace mythril {
 #endif
     inline PassUses UsesOf(const PassDesc& desc) {
         PassUses uses;
-        const auto texture = [&](const GraphTexture tex, const bool write) {
-            uses.textures.push_back({ GraphTextureAccess::index(tex), GraphTextureAccess::version(tex), write });
+        const auto texture = [&](const GraphTexture tex, const uint32_t version, const bool write) {
+            uses.textures.push_back({ GraphTextureAccess::index(tex), version, write });
         };
         for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-            texture(dependency.texDesc.texture, isWrite(dependency.access));
+            texture(dependency.texDesc.texture, dependency.version, isWrite(dependency.access));
         for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-            texture(attachment.texDesc.texture, true);
+            texture(attachment.texDesc.texture, attachment.version, true);
             if (attachment.resolveTexDesc.has_value())
-                texture(attachment.resolveTexDesc->texture, true);
+                texture(attachment.resolveTexDesc->texture, attachment.resolveVersion, true);
         }
         for (const BufferDependencyDesc& dependency: desc.bufferDependencyOperations)
-            uses.buffers.push_back({ GraphBufferAccess::index(dependency.buffer), GraphBufferAccess::version(dependency.buffer), isWrite(dependency.access) });
+            uses.buffers.push_back({ GraphBufferAccess::index(dependency.buffer), dependency.version, isWrite(dependency.access) });
         return uses;
     }
     inline PassEdges BuildPassEdges(const std::span<const PassUses> passes, const size_t textureCount, const size_t bufferCount) {

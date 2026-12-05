@@ -54,8 +54,8 @@ namespace mythril {
                 LOG_PASS(LogType::Warning, desc, "Is a side effect that declares no accesses, so nothing orders it against other passes. Declare the resources it touches.");
             for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations) {
                 const GraphTexture texture = dependency.texDesc.texture;
-                if (!isWrite(dependency.access) && VersionOf(texture) == 0 && isDeclared(texture) && isNew("undefined read " + desc.name + " " + std::string(nameOf(texture))))
-                    LOG_PASS(LogType::Warning, desc, "Reads graph texture '{}' before any pass writes it this frame, its contents are undefined. Read the version a writer returns.", nameOf(texture));
+                if (!isWrite(dependency.access) && dependency.version == 0 && isDeclared(texture) && isNew("undefined read " + desc.name + " " + std::string(nameOf(texture))))
+                    LOG_PASS(LogType::Warning, desc, "Reads graph texture '{}' before any pass writes it this frame, its contents are undefined. Declare the pass that writes it first.", nameOf(texture));
             }
             const std::vector<BufferDependencyDesc>& buffers = desc.bufferDependencyOperations;
             for (auto first = buffers.begin(); first != buffers.end(); ++first) {
@@ -89,9 +89,9 @@ namespace mythril {
                 const GraphTexture texture = attachment.texDesc.texture;
                 if (!isDeclared(texture))
                     continue;
-                if (attachment.loadOp == LoadOp::LOAD && VersionOf(texture) == 0 && isNew("undefined load " + desc.name + " " + std::string(nameOf(texture))))
+                if (attachment.loadOp == LoadOp::LOAD && attachment.version == 0 && isNew("undefined load " + desc.name + " " + std::string(nameOf(texture))))
                     LOG_PASS(LogType::Suggestion, desc, "Loads graph texture '{}' before any pass writes it this frame. Use LoadOp::CLEAR or LoadOp::DONT_CARE.", nameOf(texture));
-                if (attachment.storeOp == StoreOp::STORE && !attachment.resolveTexDesc.has_value() && !consumedTextureVersions.contains(versionKey(IdOf(texture), VersionOf(texture) + 1)) &&
+                if (attachment.storeOp == StoreOp::STORE && !attachment.resolveTexDesc.has_value() && !consumedTextureVersions.contains(versionKey(IdOf(texture), attachment.version + 1)) &&
                     isNew("unread store " + desc.name + " " + std::string(nameOf(texture))))
                     LOG_PASS(LogType::Suggestion, desc, "Stores graph texture '{}' but no pass reads what it writes. Use StoreOp::DONT_CARE, which also allows memoryless.", nameOf(texture));
             }

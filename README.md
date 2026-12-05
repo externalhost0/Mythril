@@ -43,7 +43,7 @@ int main() {
 		})
 		.build();
 
-		mythril::RenderGraph graph;
+		mythril::RenderGraph graph(*ctx);
 		graph.addGraphicsPass("main")
 		.attachment({
 			.texDesc = graph.backBuffer(),
@@ -55,7 +55,7 @@ int main() {
 			// do absolutely nothing, just begin and end a pass
 		});
 
-		graph.compile(*ctx);
+		graph.compile();
 
 		bool quit = false;
 		while(!quit) {

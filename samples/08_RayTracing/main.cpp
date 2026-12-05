@@ -173,8 +173,8 @@ int main() {
 
         const Scene scene = createScene(*ctx);
 
-        mythril::RenderGraph graph;
-        const mythril::GraphBuffer rgFrameData = graph.createBuffer(*ctx, {
+        mythril::RenderGraph graph(*ctx);
+        const mythril::GraphBuffer rgFrameData = graph.createBuffer({
             .size = sizeof(shaders::PerFrame),
             .debugName = "Frame Uniforms",
         });
@@ -199,18 +199,16 @@ int main() {
         ShowDebugModeInTitle(sdlWindow, debugMode);
 
         const auto buildGraph = [&](const shaders::PerFrame& frameData, const glm::mat4& viewProjection) {
-            mythril::GraphBuffer frame = rgFrameData;
             graph.addTransferPass("per_frame_uploads", [&](mythril::TransferBuilder& b) {
-                frame = b.update(frame, frameData);
+                b.update(rgFrameData, frameData);
             });
 
-            std::array<mythril::GraphBuffer, kTreeCount> bent = rg.treeBent;
             graph.addComputePass<WindPass>("wind", [&](mythril::ComputePassBuilder& b, WindPass& d) {
                 d.pipeline = windPipeline.handle();
                 for (uint32_t i = 0; i < kTreeCount; i++) {
                     const Tree& tree = scene.trees[i];
                     b.dependency(rg.treeRest[i], mythril::BufferAccess::ShaderRead);
-                    bent[i] = b.dependency(bent[i], mythril::BufferAccess::ShaderWrite);
+                    b.dependency(rg.treeBent[i], mythril::BufferAccess::ShaderWrite);
                     d.pushes[i] = {
                         .rest = ctx->gpuAddress(tree.rest),
                         .bent = ctx->gpuAddress(tree.bent.vertices),
@@ -232,9 +230,8 @@ int main() {
                     }
                 });
 
-            mythril::GraphBuffer instances = rg.instances;
             graph.addComputePass<LeavesPass>("blow leaves", [&](mythril::ComputePassBuilder& b, LeavesPass& d) {
-                instances = b.dependency(instances, mythril::BufferAccess::ShaderWrite);
+                b.dependency(rg.instances, mythril::BufferAccess::ShaderWrite);
                 d.pipeline = leavesPipeline.handle();
                 d.push = {
                     .leaves = ctx->gpuAddress(scene.instances, kFirstLeafInstance * sizeof(shaders::Instance)),
@@ -254,27 +251,24 @@ int main() {
                     cmd.cmdDispatchThreadGroup(sample::GroupsFor({ d.push.leafCount }, shaders::Leaves::kThreadGroupSize));
                 });
 
-            std::array<mythril::GraphAccelerationStructure, kTreeCount> treeBlas = rg.treeBlas;
             graph.addTransferPass("refit trees", [&](mythril::TransferBuilder& b) {
                 for (uint32_t i = 0; i < kTreeCount; i++)
-                    treeBlas[i] = b.refit(treeBlas[i], std::array{ bent[i], rg.treeIndices[i] });
+                    b.refit(rg.treeBlas[i], std::array{ rg.treeBent[i], rg.treeIndices[i] });
             });
-            mythril::GraphAccelerationStructure tlasBuilt = rg.tlas;
             graph.addTransferPass("build tlas", [&](mythril::TransferBuilder& b) {
                 std::array<mythril::GraphAccelerationStructure, 2 + kTreeCount> blases = { rg.groundBlas, rg.leafBlas };
-                std::ranges::copy(treeBlas, blases.begin() + 2);
-                tlasBuilt = b.build(tlasBuilt, std::array{ instances }, blases);
+                std::ranges::copy(rg.treeBlas, blases.begin() + 2);
+                b.build(rg.tlas, std::array{ rg.instances }, blases);
             });
 
-            mythril::GraphBuffer bounds = rg.bounds;
             const bool showBounds = debugMode == shaders::raytrace::kDebugBounds;
             if (showBounds) {
                 graph.addComputePass<BoundsPass>("instance bounds", [&](mythril::ComputePassBuilder& b, BoundsPass& d) {
-                    b.dependency(instances, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rg.instances, mythril::BufferAccess::ShaderRead);
                     b.dependency(rg.geometries, mythril::BufferAccess::ShaderRead);
-                    for (const mythril::GraphBuffer buffer: GeometryBuffers(rg, bent))
+                    for (const mythril::GraphBuffer buffer: GeometryBuffers(rg))
                         b.dependency(buffer, mythril::BufferAccess::ShaderRead);
-                    bounds = b.dependency(bounds, mythril::BufferAccess::ShaderWrite);
+                    b.dependency(rg.bounds, mythril::BufferAccess::ShaderWrite);
                     d.pipeline = boundsPipeline.handle();
                     d.push = {
                         .instances = ctx->gpuAddress(scene.instances),
@@ -290,22 +284,22 @@ int main() {
                     });
             }
 
-            mythril::GraphTexture traced = rgTracedShadowOutput;
-            mythril::GraphTexture distance = rgSceneDistance;
             graph.addRayTracingPass<TracePass>("trace shadows", [&](mythril::RayTracingPassBuilder& b, TracePass& d) {
-                traced = b.dependency(traced, mythril::TextureAccess::StorageWrite);
-                b.dependency(tlasBuilt);
-                b.dependency(frame, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgTracedShadowOutput, mythril::TextureAccess::StorageWrite);
+                b.dependency(rg.tlas);
+                b.dependency(rgFrameData, mythril::BufferAccess::ShaderRead);
                 b.dependency(rg.geometries, mythril::BufferAccess::ShaderRead);
-                for (const mythril::GraphBuffer buffer: GeometryBuffers(rg, bent))
+                for (const mythril::GraphBuffer buffer: GeometryBuffers(rg))
                     b.dependency(buffer, mythril::BufferAccess::ShaderRead);
                 d.pipeline = mainPipeline.handle();
-                d.output = traced;
-                d.frame = b.gpuAddress(frame);
+                d.output = rgTracedShadowOutput;
+                d.frame = b.gpuAddress(rgFrameData);
                 d.geometries = ctx->gpuAddress(scene.geometries);
                 d.tlas = ctx->gpuAddress(scene.tlas);
-                if (showBounds)
-                    d.distance = distance = b.dependency(distance, mythril::TextureAccess::StorageWrite);
+                if (showBounds) {
+                    b.dependency(rgSceneDistance, mythril::TextureAccess::StorageWrite);
+                    d.distance = rgSceneDistance;
+                }
                 d.debugMode = debugMode;
             },
                 [](const TracePass& d, mythril::RayTracingCmd& cmd) {
@@ -328,12 +322,13 @@ int main() {
                 });
             if (showBounds) {
                 graph.addGraphicsPass<BoundsLinesPass>("draw bounds", [&](mythril::GraphicsPassBuilder& b, BoundsLinesPass& d) {
-                    b.attachment(traced, {
+                    b.attachment(rgTracedShadowOutput, {
                         .loadOp = mythril::LoadOp::LOAD,
                         .storeOp = mythril::StoreOp::STORE,
                     });
-                    b.dependency(bounds, mythril::BufferAccess::ShaderRead);
-                    d.distance = b.dependency(distance, mythril::TextureAccess::Sampled);
+                    b.dependency(rg.bounds, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rgSceneDistance, mythril::TextureAccess::Sampled);
+                    d.distance = rgSceneDistance;
                     d.pipeline = boundsLinesPipeline.handle();
                     d.push = {
                         .viewProjection = viewProjection,
@@ -354,7 +349,7 @@ int main() {
                     });
             }
             graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-                b.blit(traced, graph.backBuffer());
+                b.blit(rgTracedShadowOutput, graph.backBuffer());
             });
         };
 
@@ -389,8 +384,8 @@ int main() {
 
             graph.reset();
             buildGraph(frameData, projection * view);
-            graph.compile(*ctx);
-            graph.execute(*ctx);
+            graph.compile();
+            graph.execute();
         }
     }
     DestroySDLWindow(sdlWindow);

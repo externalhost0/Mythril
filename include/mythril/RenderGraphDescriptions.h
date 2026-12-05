@@ -74,7 +74,7 @@ namespace mythril {
     struct GraphTextureAccess;
     struct GraphBufferAccess;
     struct GraphAccelerationStructureAccess;
-    // one version of a texture as one RenderGraph knows it, a pass that writes it returns the next version
+    // a texture as one RenderGraph knows it, valid across frames
     class GraphTexture {
     public:
         constexpr GraphTexture() = default;
@@ -82,15 +82,13 @@ namespace mythril {
         constexpr bool operator==(const GraphTexture&) const = default;
     private:
         static constexpr uint32_t kInvalid = UINT32_MAX;
-        explicit constexpr GraphTexture(uint32_t index, uint32_t version = 0) :
-            _index(index),
-            _version(version) {}
+        explicit constexpr GraphTexture(uint32_t index) :
+            _index(index) {}
         uint32_t _index = kInvalid;
-        uint32_t _version = 0;
         friend class RenderGraph;
         friend struct GraphTextureAccess;
     };
-    // one version of a buffer imported into a RenderGraph, a pass that writes it returns the next version
+    // a buffer as one RenderGraph knows it, valid across frames
     class GraphBuffer {
     public:
         constexpr GraphBuffer() = default;
@@ -98,15 +96,13 @@ namespace mythril {
         constexpr bool operator==(const GraphBuffer&) const = default;
     private:
         static constexpr uint32_t kInvalid = UINT32_MAX;
-        explicit constexpr GraphBuffer(uint32_t index, uint32_t version = 0) :
-            _index(index),
-            _version(version) {}
+        explicit constexpr GraphBuffer(uint32_t index) :
+            _index(index) {}
         uint32_t _index = kInvalid;
-        uint32_t _version = 0;
         friend class RenderGraph;
         friend struct GraphBufferAccess;
     };
-    // one version of an acceleration structure imported into a RenderGraph, a build or refit returns the next version
+    // an acceleration structure as one RenderGraph knows it, valid across frames
     class GraphAccelerationStructure {
     public:
         constexpr GraphAccelerationStructure() = default;
@@ -114,11 +110,9 @@ namespace mythril {
         constexpr bool operator==(const GraphAccelerationStructure&) const = default;
     private:
         static constexpr uint32_t kInvalid = UINT32_MAX;
-        explicit constexpr GraphAccelerationStructure(uint32_t storageSlot, uint32_t version = 0) :
-            _storageSlot(storageSlot),
-            _version(version) {}
+        explicit constexpr GraphAccelerationStructure(uint32_t storageSlot) :
+            _storageSlot(storageSlot) {}
         uint32_t _storageSlot = kInvalid;
-        uint32_t _version = 0;
         friend class RenderGraph;
         friend struct GraphAccelerationStructureAccess;
     };
@@ -200,6 +194,8 @@ namespace mythril {
         LoadOp loadOp = LoadOp::DONT_CARE;
         StoreOp storeOp = StoreOp::DONT_CARE;
         std::optional<TextureDesc> resolveTexDesc;
+        uint32_t version = 0;
+        uint32_t resolveVersion = 0;
     };
     struct AttachmentOptions {
         ClearValue clearValue;
@@ -236,11 +232,13 @@ namespace mythril {
     struct TextureDependencyDesc {
         TextureDesc texDesc;
         TextureAccess access = TextureAccess::Sampled;
+        uint32_t version = 0;
     };
     struct BufferDependencyDesc {
         GraphBuffer buffer;
         BufferHandle handle;
         BufferAccess access = BufferAccess::ShaderRead;
+        uint32_t version = 0;
     };
 
     struct CopyOp {
