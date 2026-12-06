@@ -337,7 +337,8 @@ namespace mythril {
         base.dependency(dst, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(ReadbackOp{ oneMip, base._rGraph.handleOf(dst) });
     }
-    void TransferBuilder::upload(const TextureDesc dst, const std::span<const std::byte> bytes) {
+    void TransferBuilder::upload(const TextureDesc dst, const HostBytes data) {
+        const std::span<const std::byte> bytes = data.bytes;
         ASSERT_PASS(!bytes.empty(), base._passSource, "TransferBuilder::upload size must be greater than 0.");
         ASSERT_PASS(dst.numLevels.value_or(1) == 1, base._passSource, "TransferBuilder::upload writes one mip level, pick it with baseLevel.");
         TextureDesc oneMip = dst;
@@ -366,14 +367,16 @@ namespace mythril {
         base.dependency(buffer, access);
     }
 
-    void TransferBuilder::update(const GraphBuffer buffer, const std::span<const std::byte> bytes, const size_t dstOffset) {
+    void TransferBuilder::update(const GraphBuffer buffer, const HostBytes data, const size_t dstOffset) {
+        const std::span<const std::byte> bytes = data.bytes;
         ASSERT_PASS(!bytes.empty() && bytes.size() <= 65536, base._passSource, "TransferBuilder::update requires 0 < size <= 65'536 (64KB). Please call TransferBuilder::upload instead!");
         ASSERT_PASS(bytes.size() % 4 == 0, base._passSource, "TransferBuilder::update size must be a multiple of 4 bytes.");
         ASSERT_PASS(dstOffset % 4 == 0, base._passSource, "TransferBuilder::update offset must be a multiple of 4 bytes.");
         base.dependency(buffer, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(UpdateOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph._arena.copy(bytes) });
     }
-    void TransferBuilder::upload(const GraphBuffer buffer, const std::span<const std::byte> bytes, const size_t dstOffset) {
+    void TransferBuilder::upload(const GraphBuffer buffer, const HostBytes data, const size_t dstOffset) {
+        const std::span<const std::byte> bytes = data.bytes;
         ASSERT_PASS(!bytes.empty(), base._passSource, "TransferBuilder::upload size must be greater than 0.");
         base.dependency(buffer, BufferAccess::TransferWrite);
         base._passSource.transferOps.emplace_back(UploadOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph._arena.copy(bytes) });

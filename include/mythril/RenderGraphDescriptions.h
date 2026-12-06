@@ -228,7 +228,7 @@ namespace mythril {
     enum class AccelerationStructureAccess : uint8_t {
         Read,
     };
-    // not actually passed directly to dependency calls right now
+
     struct TextureDependencyDesc {
         TextureDesc texDesc;
         TextureAccess access = TextureAccess::Sampled;

@@ -286,30 +286,23 @@ namespace mythril {
         // for the raw commands of an execute, transfer accesses only
         void dependency(const TextureDesc& texDesc, TextureAccess access);
         void dependency(GraphBuffer buffer, BufferAccess access);
-        // bytes are copied into the graph at setup
-        void update(GraphBuffer buffer, std::span<const std::byte> bytes, size_t dstOffset = 0);
-        void upload(GraphBuffer buffer, std::span<const std::byte> bytes, size_t dstOffset = 0);
-        // one whole mip of dst, tightly packed like readback
-        void upload(TextureDesc dst, std::span<const std::byte> bytes);
-        template<std::ranges::contiguous_range Range> requires std::is_trivially_copyable_v<std::ranges::range_value_t<Range>>
-        void upload(TextureDesc dst, const Range& range) { upload(dst, std::span<const std::byte>(std::as_bytes(std::span(range)))); }
 
-        template<std::ranges::contiguous_range Range> requires std::is_trivially_copyable_v<std::ranges::range_value_t<Range>>
-        void update(GraphBuffer buffer, const Range& range, size_t dstOffset = 0) { update(buffer, std::span<const std::byte>(std::as_bytes(std::span(range))), dstOffset); }
-        template<typename T> requires (std::is_trivially_copyable_v<T> && !std::ranges::range<T>)
-        void update(GraphBuffer buffer, const T& value, size_t dstOffset = 0) { update(buffer, std::span<const std::byte>(std::as_bytes(std::span(&value, 1))), dstOffset); }
-        template<std::ranges::contiguous_range Range> requires std::is_trivially_copyable_v<std::ranges::range_value_t<Range>>
-        void upload(GraphBuffer buffer, const Range& range, size_t dstOffset = 0) { upload(buffer, std::span<const std::byte>(std::as_bytes(std::span(range))), dstOffset); }
-        template<typename T> requires (std::is_trivially_copyable_v<T> && !std::ranges::range<T>)
-        void upload(GraphBuffer buffer, const T& value, size_t dstOffset = 0) { upload(buffer, std::span<const std::byte>(std::as_bytes(std::span(&value, 1))), dstOffset); }
+        // bytes are copied into the graph at setup
+        void update(GraphBuffer buffer, HostBytes data, size_t dstOffset = 0);
+        void upload(GraphBuffer buffer, HostBytes data, size_t dstOffset = 0);
+        // one whole mip of dst, tightly packed like readback
+        void upload(TextureDesc dst, HostBytes data);
+        // prevent uploading a single value
+        template<typename T> requires (!std::ranges::contiguous_range<T>)
+        void upload(TextureDesc dst, const T& value) = delete;
+
         // inputs are every buffer the structure was created from, a TLAS also names the BLASes its instances point to
         void build(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced = {});
         // like build, keeps the topology and needs VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR
         void refit(GraphAccelerationStructure structure, std::span<const GraphBuffer> inputs, std::span<const GraphAccelerationStructure> instanced = {});
         // runs on the transfer queue, then async compute, then main, a blit needs main and asserts, a build skips the transfer queue
-        void async() {
-            this->base._passSource.async = true;
-        }
+        // doesnt gaurantee async
+        void async() { this->base._passSource.async = true; }
     private:
         TransferBuilder(RenderGraph& rGraph, const char* pName) :
             base(rGraph, pName, PassDesc::Type::Transfer) {}
