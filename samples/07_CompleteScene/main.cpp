@@ -10,7 +10,11 @@
 
 #include "SDL3/SDL_events.h"
 
+#include <algorithm>
 #include <deque>
+#include <functional>
+#include <numeric>
+#include <optional>
 #include <vector>
 #include <filesystem>
 
@@ -596,7 +600,7 @@ struct GpuTimeline {
 };
 
 void DrawGpuTimeline(GpuTimeline& timeline) {
-    ImGui::SetNextWindowSize({ 1400, 300 }, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({ 1400, 560 }, ImGuiCond_FirstUseEver);
     const std::vector<GpuTimeline::Block>& blocks = timeline.showAverage ? timeline.averaged : timeline.latest;
     if (!ImGui::Begin("GPU Timeline") || blocks.empty()) {
         ImGui::End();
@@ -630,6 +634,8 @@ void DrawGpuTimeline(GpuTimeline& timeline) {
     const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
     const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border, 4.f);
 
+    std::vector<std::pair<ImVec2, ImVec2>> rects(blocks.size());
+    int hovered = -1;
     for (size_t q = 0; q < mythril::kQueueCount; ++q) {
         if (!usedQueue[q]) continue;
         const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -640,42 +646,109 @@ void DrawGpuTimeline(GpuTimeline& timeline) {
         const float bottom = top + blockH;
         draw->AddText({ origin.x, top + (blockH - lineH) * 0.5f }, text, kQueueNames[q]);
 
-        // a label takes the innermost line it does not overlap on, or the least crowded one
+        std::vector<size_t> order;
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            const GpuTimeline::Block& b = blocks[i];
+            if (static_cast<size_t>(b.queue) != q) continue;
+            const ImVec2 pMin{ x0 + static_cast<float>(b.startMs) * scale, top };
+            const ImVec2 pMax{ std::max(x0 + static_cast<float>(b.endMs) * scale, pMin.x + 1.f), bottom };
+            rects[i] = { pMin, pMax };
+            draw->AddRectFilled(pMin, pMax, kFill[static_cast<size_t>(b.type)]);
+            draw->AddRect(pMin, pMax, border);
+            if (ImGui::IsMouseHoveringRect(pMin, pMax)) {
+                hovered = static_cast<int>(i);
+                ImGui::SetTooltip("%s\n%s on %s\nstart %.3f ms\nduration %.3f ms", b.name.c_str(), kTypeNames[static_cast<size_t>(b.type)], kQueueNames[q], b.startMs, b.endMs - b.startMs);
+            }
+            order.push_back(i);
+        }
+
+        // longest passes label first so they win the free lines, a label that finds no free line is skipped (the tooltip and the table still name it)
+        std::ranges::sort(order, std::greater{}, [&](const size_t i) {
+            return blocks[i].endMs - blocks[i].startMs;
+        });
         std::array<float, kLabelLines> nameRight{};
         std::array<float, kLabelLines> timeRight{};
         nameRight.fill(-FLT_MAX);
         timeRight.fill(-FLT_MAX);
-        const auto place = [&](std::array<float, kLabelLines>& right, const float center, const float textW) {
+        const auto place = [&](std::array<float, kLabelLines>& right, const float center, const float textW) -> std::optional<std::pair<float, int>> {
             const float left = std::max(std::min(center - textW * 0.5f, x0 + width - textW), x0);
             const auto free = std::ranges::find_if(right, [&](const float r) {
                 return left >= r;
             });
-            const int line = static_cast<int>((free != right.end() ? free : std::ranges::min_element(right)) - right.begin());
-            right[line] = left + textW + ImGui::GetStyle().ItemSpacing.x;
-            return std::pair{ left, line };
+            if (free == right.end()) return std::nullopt;
+            *free = left + textW + ImGui::GetStyle().ItemSpacing.x;
+            return std::pair{ left, static_cast<int>(free - right.begin()) };
         };
-        for (const GpuTimeline::Block& b: blocks) {
-            if (static_cast<size_t>(b.queue) != q) continue;
-            const ImVec2 pMin{ x0 + static_cast<float>(b.startMs) * scale, top };
-            const ImVec2 pMax{ std::max(x0 + static_cast<float>(b.endMs) * scale, pMin.x + 1.f), bottom };
-            draw->AddRectFilled(pMin, pMax, kFill[static_cast<size_t>(b.type)]);
-            draw->AddRect(pMin, pMax, border);
+        for (const size_t i: order) {
+            const GpuTimeline::Block& b = blocks[i];
+            const auto& [pMin, pMax] = rects[i];
             const float center = (pMin.x + pMax.x) * 0.5f;
-
-            const float nameW = ImGui::CalcTextSize(b.name.c_str()).x;
-            const auto [nameX, nameLine] = place(nameRight, center, nameW);
-            draw->AddText({ nameX, top - (1.f + nameLine) * lineH }, text, b.name.c_str());
 
             char timeBuf[32];
             std::snprintf(timeBuf, sizeof(timeBuf), "%.3f ms", b.endMs - b.startMs);
+            const float nameW = ImGui::CalcTextSize(b.name.c_str()).x;
             const float timeW = ImGui::CalcTextSize(timeBuf).x;
-            const auto [timeX, timeLine] = place(timeRight, center, timeW);
-            draw->AddText({ timeX, bottom + timeLine * lineH }, text, timeBuf);
-
-            if (ImGui::IsMouseHoveringRect(pMin, pMax))
-                ImGui::SetTooltip("%s\n%s on %s\nstart %.3f ms\nduration %.3f ms", b.name.c_str(), kTypeNames[static_cast<size_t>(b.type)], kQueueNames[q], b.startMs, b.endMs - b.startMs);
+            // name and time are one label, both lines are placed or neither
+            const auto nameSave = nameRight;
+            const auto timeSave = timeRight;
+            const auto namePos = place(nameRight, center, nameW);
+            const auto timePos = namePos ? place(timeRight, center, timeW) : std::nullopt;
+            if (!timePos) {
+                nameRight = nameSave;
+                timeRight = timeSave;
+                continue;
+            }
+            draw->AddText({ namePos->first, top - (1.f + static_cast<float>(namePos->second)) * lineH }, text, b.name.c_str());
+            draw->AddText({ timePos->first, bottom + static_cast<float>(timePos->second) * lineH }, text, timeBuf);
         }
         ImGui::Dummy({ width + gutter, rowH });
+    }
+
+    std::vector<size_t> ranked(blocks.size());
+    std::iota(ranked.begin(), ranked.end(), size_t{ 0 });
+    std::ranges::sort(ranked, std::greater{}, [&](const size_t i) {
+        return blocks[i].endMs - blocks[i].startMs;
+    });
+    const double longestMs = blocks[ranked.front()].endMs - blocks[ranked.front()].startMs;
+
+    int tableHovered = -1;
+    if (ImGui::BeginTable("##passes", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, { 0.f, 0.f })) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthStretch, 3.f);
+        ImGui::TableSetupColumn("Queue", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn("##bar", ImGuiTableColumnFlags_WidthStretch, 4.f);
+        ImGui::TableHeadersRow();
+        for (const size_t i: ranked) {
+            const GpuTimeline::Block& b = blocks[i];
+            const double ms = b.endMs - b.startMs;
+            ImGui::TableNextRow();
+            if (static_cast<int>(i) == hovered)
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, ImGui::GetColorU32(ImGuiCol_HeaderHovered));
+            ImGui::TableSetColumnIndex(0);
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Selectable(b.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
+            ImGui::PopID();
+            if (ImGui::IsItemHovered()) tableHovered = static_cast<int>(i);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(kQueueNames[static_cast<size_t>(b.queue)]);
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(kTypeNames[static_cast<size_t>(b.type)]);
+            ImGui::TableSetColumnIndex(3);
+            ImGui::Text("%.3f", ms);
+            ImGui::TableSetColumnIndex(4);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImGui::ColorConvertU32ToFloat4(kFill[static_cast<size_t>(b.type)]));
+            ImGui::ProgressBar(static_cast<float>(ms / std::max(longestMs, 1e-9)), { -FLT_MIN, lineH * 0.6f }, "");
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndTable();
+    }
+
+    // outline the block of the hovered table row, the draw list keeps it above the blocks drawn earlier
+    if (tableHovered >= 0) {
+        const auto& [pMin, pMax] = rects[tableHovered];
+        draw->AddRect({ pMin.x - 1.f, pMin.y - 1.f }, { pMax.x + 1.f, pMax.y + 1.f }, IM_COL32(255, 255, 255, 255), 0.f, 0, 2.f);
     }
     ImGui::End();
 }
