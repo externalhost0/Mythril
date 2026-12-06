@@ -1004,11 +1004,11 @@ int main() {
         const mythril::GraphTexture rgAdaptedLuminanceTextures[2] = { createLuminance("Luminance Adaptation 0"), createLuminance("Luminance Adaptation 1") };
 
         // load gltf asset
-        AssetData sponzaData = loadGLTFAsset(kDataDir / "meshes/sponza/Sponza.gltf");
+        AssetData sponzaData = loadGLTFAsset(std::filesystem::path(MYTH_ASSET_ROOT) / "sponza/Sponza.gltf");
         const AssetCompiled sponzaCompiled = compileGLTFAsset(*ctx, sponzaData);
 
         // load my arrow visualizer
-        AssetData arrowData = loadGLTFAsset(kDataDir / "meshes/arrow.glb");
+        AssetData arrowData = loadGLTFAsset(std::filesystem::path(MYTH_SAMPLE_DIR) / "meshes/arrow.glb");
         const AssetCompiled arrowCompiled = compileGLTFAsset(*ctx, arrowData);
 
         // create an indirect buffer to draw sponza in one call for shadow passes

@@ -305,7 +305,7 @@ int main() {
                 })
                 .build();
 
-        const SkinnedModel model = loadSkinnedModel(kDataDir / "RiggedFigure.glb");
+        const SkinnedModel model = loadSkinnedModel(std::filesystem::path(MYTH_SAMPLE_DIR) / "RiggedFigure.glb");
         const size_t jointCount = model.joints.size();
         std::vector<int> nodeToSlot(model.nodes.size(), -1);
         for (size_t slot = 0; slot < jointCount; slot++)

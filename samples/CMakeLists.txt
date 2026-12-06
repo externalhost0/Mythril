@@ -22,6 +22,15 @@ CPMAddPackage(
         "SDL_VIDEO_RENDER_VULKAN OFF"
 )
 
+set(MYTH_ASSET_ROOT "${mythril_SOURCE_DIR}/.assets" CACHE PATH "Folder that holds large sample assets downloaded at configure time")
+include(cmake/FetchAsset.cmake)
+
+# CC-BY 4.0 Amazon Lumberyard
+set(_asset_bistro BASE_URL https://raw.githubusercontent.com/gzorin/niagara_bistro/9ffe23d1871558cf01939a10724197770489a6a1
+        MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/assets/bistro.manifest")
+set(_asset_sponza BASE_URL https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Sponza/glTF
+        MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/assets/sponza.manifest")
+
 # ==================== Sample Creation Macro ====================
 # a plain path lets the build track the .spv files, multi-config generators need the per-config directory
 get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
@@ -29,7 +38,7 @@ get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 macro(ADD_SAMPLE sample_name)
     set(options FILE_NAMESPACES)
     set(oneValueArgs)
-    set(multiValueArgs LIBS SHADERS UNTYPED_SHADERS MODULES)
+    set(multiValueArgs LIBS SHADERS UNTYPED_SHADERS MODULES ASSETS)
     cmake_parse_arguments(SAMPLE "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
     set(sample_file "${sample_name}/main.cpp")
@@ -37,7 +46,10 @@ macro(ADD_SAMPLE sample_name)
 
     target_link_libraries(${sample_name} PRIVATE mythril SDL3::SDL3 ${SAMPLE_LIBS})
 
-    target_compile_definitions(${sample_name} PRIVATE MYTH_SAMPLE_NAME="${sample_name}")
+    target_compile_definitions(${sample_name} PRIVATE MYTH_SAMPLE_NAME="${sample_name}" MYTH_SAMPLE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/${sample_name}" MYTH_ASSET_ROOT="${MYTH_ASSET_ROOT}")
+    foreach(_asset IN LISTS SAMPLE_ASSETS)
+        mythril_fetch_asset(${_asset} ${_asset_${_asset}})
+    endforeach()
     target_include_directories(${sample_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
     foreach(feature IN LISTS SAMPLE_${sample_name}_REQUIRES)
@@ -45,21 +57,6 @@ macro(ADD_SAMPLE sample_name)
             target_compile_definitions(${sample_name} PRIVATE ${feature}=1)
         endif()
     endforeach()
-
-    file(GLOB_RECURSE _sample_assets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${sample_name}/*")
-    list(FILTER _sample_assets EXCLUDE REGEX "\\.(cpp|cxx|cc|c|slang)$")
-    set(_assets_stamp "${CMAKE_CURRENT_BINARY_DIR}/${sample_name}_assets.stamp")
-    add_custom_command(OUTPUT "${_assets_stamp}"
-            COMMAND ${CMAKE_COMMAND}
-            -DSRC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/${sample_name}"
-            -DDST_DIR="$<TARGET_FILE_DIR:${sample_name}>/${sample_name}_data"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyAssets.cmake"
-            COMMAND ${CMAKE_COMMAND} -E touch "${_assets_stamp}"
-            DEPENDS ${_sample_assets} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyAssets.cmake"
-            COMMENT "Copying ${sample_name} assets to isolated runtime directory"
-            COMMAND_EXPAND_LISTS
-    )
-    target_sources(${sample_name} PRIVATE "${_assets_stamp}")
 
     set_target_properties(${sample_name} PROPERTIES FOLDER "Samples")
 
@@ -148,11 +145,11 @@ set(_sample_args_06_ComplexShader              LIBS glm imgui_sdl3_backend SHADE
 set(_sample_args_07_CompleteScene              FILE_NAMESPACES LIBS glm fastgltf stb_image imguizmo imgui_sdl3_backend
         SHADERS shaders/DepthOnly.slang shaders/RedDebug.slang shaders/FullscreenComposite.slang shaders/PointShadow.slang shaders/Standard.slang shaders/Sky.slang
         shaders/Particles.slang shaders/Downsample.slang shaders/ConversionLuminance.slang shaders/Upsample.slang shaders/Adaptation.slang
-        MODULES shaders/GPUStructs.slang)
+        MODULES shaders/GPUStructs.slang ASSETS sponza)
 set(_sample_args_08_RayTracing                 LIBS glm fastgltf imgui_sdl3_backend
         SHADERS raytrace.slang Wind.slang Leaves.slang InstanceBounds.slang BoundsLines.slang MODULES Scene.slang)
 set(_sample_args_09_Skinning                   LIBS glm fastgltf imguizmo imgui_sdl3_backend UNTYPED_SHADERS Skinning.slang)
-set(_sample_args_10_RadianceCache              LIBS glm SHADERS BasicRed.slang)
+set(_sample_args_10_RadianceCache              LIBS glm SHADERS BasicRed.slang ASSETS bistro)
 
 foreach(sample IN LISTS MYTH_SAMPLES_TO_BUILD)
     ADD_SAMPLE(${sample} ${_sample_args_${sample}})

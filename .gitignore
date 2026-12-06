@@ -48,3 +48,4 @@ traces/
 # and they arent meant to be distributed yet
 .claude/
 .audit/
+.assets/
