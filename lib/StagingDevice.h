@@ -45,6 +45,7 @@ namespace mythril {
         void recordBufferCopies(VkCommandBuffer cmd, std::span<const StagedBufferCopy> copies);
         VkDeviceSize stageContiguous(const void* data, size_t size);
         VkBuffer getStagingVkBuffer() const;
+        void reserveFrameUploads(VkDeviceSize totalBytes);
         void onGraphSubmit(SubmitHandle submit);
         void resetPending();
         void
@@ -52,8 +53,9 @@ namespace mythril {
         void imageData3D(detail::AllocatedTexture& image, const VkOffset3D& offset, const VkExtent3D& extent, VkFormat format, std::span<const std::byte> data);
         void getImageData(detail::AllocatedTexture& image, const VkOffset3D& offset, const VkExtent3D& extent, VkImageSubresourceRange range, VkFormat format, std::span<std::byte> outData);
 
-    private:
         static constexpr int kStagingBufferAlignment = 16;
+
+    private:
         struct MemoryRegionDesc {
             enum class State : uint8_t {
                 Free,
@@ -70,6 +72,8 @@ namespace mythril {
         MemoryRegionDesc getNextContiguousOffset(uint32_t size);
         void ensureStagingBufferSize(uint32_t sizeNeeded);
         void waitAndReset();
+        void insertRegion(const MemoryRegionDesc& region);
+        void coalesceFreeRegions();
         bool isRegionFree(const MemoryRegionDesc& region) const;
 
     private:

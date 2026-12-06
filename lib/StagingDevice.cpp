@@ -4,6 +4,8 @@
 
 #include "StagingDevice.h"
 
+#include <algorithm>
+
 #include "ImmediateCommands.h"
 #include "VulkanObjects.h"
 #include "mythril/CTX.h"
@@ -58,7 +60,7 @@ namespace mythril {
             vkutil::BufferMemoryBarrier2(wrapper._cmdBuf, buffer._vkBuffer, barriers.after.src, barriers.after.dst, dstOffset, chunkSize);
             desc.handle_ = _ctx._immGraphics->submit(wrapper);
             desc.state_ = MemoryRegionDesc::State::Busy;
-            _regions.push_back(desc);
+            insertRegion(desc);
 
             size -= chunkSize;
             data = (uint8_t*)data + chunkSize;
@@ -106,7 +108,7 @@ namespace mythril {
             desc.size_ = chunkSize;
             desc.state_ = MemoryRegionDesc::State::Pending;
             desc.handle_ = {};
-            _regions.push_back(desc);
+            insertRegion(desc);
 
             size -= chunkSize;
             data = static_cast<const uint8_t*>(data) + chunkSize;
@@ -121,7 +123,7 @@ namespace mythril {
         _ctx._bufferPool.get(_stagingBuffer)->bufferSubData(_ctx, desc.offset_, size, data);
         desc.state_ = MemoryRegionDesc::State::Pending;
         desc.handle_ = {};
-        _regions.push_back(desc);
+        insertRegion(desc);
         return desc.offset_;
     }
     VkBuffer StagingDevice::getStagingVkBuffer() const {
@@ -235,7 +237,7 @@ namespace mythril {
 
         desc.handle_ = _ctx._immGraphics->submit(wrapper);
         desc.state_ = MemoryRegionDesc::State::Busy;
-        _regions.push_back(desc);
+        insertRegion(desc);
     }
     void StagingDevice::imageData2D(
         AllocatedTexture& image, const VkRect2D& imageRegion, uint32_t baseMipLevel, uint32_t numMipLevels, uint32_t layerCheck, uint32_t numLayers, VkFormat format, std::span<const std::byte> data) {
@@ -367,7 +369,7 @@ namespace mythril {
 
         desc.handle_ = _ctx._immGraphics->submit(wrapper);
         desc.state_ = MemoryRegionDesc::State::Busy;
-        _regions.push_back(desc);
+        insertRegion(desc);
     }
     void StagingDevice::getImageData(AllocatedTexture& image, const VkOffset3D& offset, const VkExtent3D& extent, VkImageSubresourceRange range, VkFormat format, std::span<std::byte> outData) {
         const VkImageLayout originalLayout = image.getImageLayout(image.toSubresourceRange(range));
@@ -419,7 +421,7 @@ namespace mythril {
 
         desc.handle_ = _ctx._immGraphics->submit(wrapper1);
         desc.state_ = MemoryRegionDesc::State::Busy;
-        _regions.push_back(desc);
+        insertRegion(desc);
 
         waitAndReset();
 
@@ -500,6 +502,8 @@ namespace mythril {
 
         ASSERT(!_regions.empty());
 
+        coalesceFreeRegions();
+
         // if we can't find an available region that is big enough to store requestedAlignedSize, return whatever we could find, which will be
         // stored in bestNextIt
         auto bestNextIt = _regions.begin();
@@ -518,7 +522,7 @@ namespace mythril {
                     // Perform the cleanup that was in SCOPE_EXIT
                     _regions.erase(it);
                     if (unusedSize > 0) {
-                        _regions.insert(_regions.begin(), { unusedOffset, unusedSize, SubmitHandle(), MemoryRegionDesc::State::Free });
+                        insertRegion({ unusedOffset, unusedSize, SubmitHandle(), MemoryRegionDesc::State::Free });
                     }
 
                     return result;
@@ -548,7 +552,7 @@ namespace mythril {
 
         if (unusedSize) {
             const uint32_t unusedOffset = _stagingBufferSize - unusedSize;
-            _regions.insert(_regions.begin(), { unusedOffset, unusedSize, SubmitHandle(), MemoryRegionDesc::State::Free });
+            insertRegion({ unusedOffset, unusedSize, SubmitHandle(), MemoryRegionDesc::State::Free });
         }
         // ...and then return the smallest free region that can hold the requested size
         return {
@@ -566,6 +570,45 @@ namespace mythril {
         }
         ASSERT_MSG(desc.size_ >= size, "StagingDevice could not allocate a contiguous staging region of {} bytes.", size);
         return desc;
+    }
+    void StagingDevice::coalesceFreeRegions() {
+        if (_regions.size() < 2)
+            return;
+        size_t write = 0;
+        bool curFree = isRegionFree(_regions[0]);
+        for (size_t read = 1; read < _regions.size(); ++read) {
+            MemoryRegionDesc& cur = _regions[write];
+            const MemoryRegionDesc& next = _regions[read];
+            const bool nextFree = isRegionFree(next);
+            if (curFree && nextFree && cur.offset_ + cur.size_ == next.offset_) {
+                cur.size_ += next.size_;
+                cur.handle_ = SubmitHandle();
+                cur.state_ = MemoryRegionDesc::State::Free;
+            } else {
+                _regions[++write] = next;
+                curFree = nextFree;
+            }
+        }
+        _regions.resize(write + 1);
+    }
+    void StagingDevice::insertRegion(const MemoryRegionDesc& region) {
+        const auto it = std::ranges::find_if(_regions, [&](const MemoryRegionDesc& r) {
+            return r.offset_ >= region.offset_;
+        });
+        _regions.insert(it, region);
+    }
+    void StagingDevice::reserveFrameUploads(const VkDeviceSize totalBytes) {
+        if (totalBytes == 0)
+            return;
+        ASSERT_MSG(totalBytes <= _maxBufferSize, "A frame stages {} bytes of graph uploads, the staging buffer maximum is {}.", totalBytes, _maxBufferSize);
+        for (const MemoryRegionDesc& r: _regions)
+            ASSERT_MSG(r.state_ != MemoryRegionDesc::State::Pending, "StagingDevice::reserveFrameUploads must run before the frame stages anything.");
+        const uint32_t needed = static_cast<uint32_t>(totalBytes);
+        ensureStagingBufferSize(needed);
+        const MemoryRegionDesc probe = getNextFreeOffset(needed);
+        insertRegion(probe);
+        if (probe.size_ < needed)
+            waitAndReset();
     }
     void StagingDevice::waitAndReset() {
         for (const MemoryRegionDesc& r: _regions) {

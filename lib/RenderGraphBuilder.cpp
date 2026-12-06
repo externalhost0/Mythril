@@ -1802,6 +1802,21 @@ namespace mythril {
         // out of date, the swapchain is marked dirty and this frame is dropped
         if (!acquired)
             return rCtx._immGraphics->getLastSubmitHandle();
+        {
+            VkDeviceSize stagedBytes = 0;
+            const auto stage = [&](const size_t bytes) {
+                stagedBytes += vkutil::GetAlignedSize(static_cast<uint32_t>(bytes), StagingDevice::kStagingBufferAlignment);
+            };
+            for (const CompiledPass& pass: _compiledPasses) {
+                for (const TransferOp& op: pass.transferOps) {
+                    if (const auto* image = std::get_if<ImageUploadOp>(&op))
+                        stage(image->bytes.size());
+                    else if (const auto* upload = std::get_if<UploadOp>(&op); upload && !rCtx.view(upload->dst).isMapped())
+                        stage(upload->bytes.size());
+                }
+            }
+            rCtx._staging->reserveFrameUploads(stagedBytes);
+        }
 
         std::array<bool, kQueueCount> stampsQueue{};
         if (timestamps.valid()) {
