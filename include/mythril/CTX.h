@@ -320,8 +320,9 @@ namespace mythril {
 
         // for updating the bindless set
         bool _awaitingCreation = false;
-        uint32_t _currentMaxTextureCount = 16;
-        uint16_t _currentMaxSamplerCount = 16;
+        // set by vulkancfg in CTXBuilder
+        uint32_t _currentMaxTextureCount{};
+        uint16_t _currentMaxSamplerCount{};
 
         VkDescriptorSetLayout _vkBindlessDSL = VK_NULL_HANDLE;
         VkDescriptorPool _vkBindlessDPool = VK_NULL_HANDLE;

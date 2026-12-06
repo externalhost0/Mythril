@@ -59,6 +59,10 @@ namespace mythril {
         VkPhysicalDeviceFeatures additionalDeviceFeatures = {};
         // device extension feautures, will not be handled if unsupported!
         void* deviceExtensionFeatureChain = {};
+
+        // things related more to mythril internals rather then vulkan directly
+        uint32_t initialMaxTextureCount = 16u;
+        uint16_t initialMaxSamplerCount = 16u;
     };
 
     struct VulkanInfoSpec {

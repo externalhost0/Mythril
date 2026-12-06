@@ -866,6 +866,9 @@ namespace mythril {
         // info
         ctx->_featuresVulkan = features;
         ctx->_propertiesVulkan = properties;
+        // bindless resource initial count
+        ctx->_currentMaxTextureCount = this->_vulkanCfg.initialMaxTextureCount;
+        ctx->_currentMaxSamplerCount = this->_vulkanCfg.initialMaxSamplerCount;
 
         // insert extensions that were properly enabeld
         ctx->_enabledExtensionNames.clear();
