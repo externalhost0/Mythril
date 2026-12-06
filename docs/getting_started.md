@@ -4,14 +4,14 @@
 - [Getting Started](#getting-started)
 - [Background!](#background)
 - [Creation](#creation)
-- [Objects](#objects)
-    - [Host data](#host-data)
+- [Resources](#resources)
     - [Buffers](#buffers)
     - [Images](#images)
     - [Samplers](#samplers)
     - [Shaders](#shaders)
     - [Pipelines](#pipelines)
 - [RenderGraph Usage](#rendergraph)
+- [Host data](#host-data)
 - [Cleanup](#cleanup)
 
 
@@ -75,12 +75,12 @@ ctx->createSwapchain({
 
 Once you have your `mythril::CTX` instance you can do anything!
 
-# Objects
+# Resources
 
-All objects are created through `mythril::CTX` and returned as RAII wrapper types. 
+All resources are created through `mythril::CTX` and returned as RAII wrapper types. 
 Resources are automatically destroyed when their wrapper goes out of scope. 
 If you need early explicit cleanup, every wrapper exposes a `CTX::destroy(handle)` path but is only necessary in some edge cases and is generally recommended to avoid using.
-If you want to manually manage your objects you can also call `.release()` on any object, this will return the actual handle of the object and allow you to move it around without it being destroyed after leaving scope. 
+If you want to manually manage your resources you can also call `.release()` on any resources, this will return the actual handle of the object and allow you to move it around without it being destroyed after leaving scope. 
 
 ## Host data
 
@@ -287,7 +287,7 @@ mythril::GraphicsPipeline pipeline = ctx->createGraphicsPipeline({
 });
 ```
 
-`ShaderStage` accepts a `Shader` object directly (as above) or a `ShaderHandle`. To target a specific entry point:
+`ShaderStage` accepts a `Shader` resource directly (as above) or a `ShaderHandle`. To target a specific entry point:
 
 ```cpp
 .vertexShader = {defaultShader.handle(), "vertMain"},
@@ -340,7 +340,7 @@ mythril::GraphicsPipeline pipeline = ctx->createGraphicsPipeline({
 
 **Good to Knows**:
 - An entry's `size` must match the constant in the shader (a `bool` takes a `VkBool32`). In debug builds, binding a pipeline with a wrong size, or with a name its shader does not have, asserts. An id the shader does not have is ignored.
-- Multiple pipelines can share a single `Shader`, as there is no need to duplicate shader objects per pipeline.
+- Multiple pipelines can share a single `Shader`, as there is no need to duplicate shader resources per pipeline.
 
 ### Acceleration Structures
 
@@ -393,9 +393,9 @@ Passes can be delcared in any order, since all that matters is the relationship 
 The samples are your friend here since they show various use cases of a pass. 
 We use the words framegraph and rendergraph interchangably in the docs.
 
-## Resources
+## Using Resources
 
-Create one `RenderGraph` and tell it which resources it works with, once, outside your frame loop. Passes name resources by `GraphTexture` and `GraphBuffer` ids, not by `Texture` and `Buffer` objects. These ids survive `reset()`.
+Create one `RenderGraph` and tell it which resources it works with, once, outside your frame loop. Passes name resources by `GraphTexture` and `GraphBuffer` ids, not by `Texture` and `Buffer` resources. These ids survive `reset()`.
 
 Most resources are only used by passes, so let the graph create and own them:
 - `graph.createTexture(spec)` makes a texture whose contents only live for one frame, like render targets. You only give it what the graph can't infer (size, format, samples, mips, layers), usage and storage come from the passes that use it. `size` is either fixed `Dimensions` or a `RelativeSize`, which follows the swapchain by default or an extent from `graph.createExtent()` that you resize with `graph.setExtent()`. The first pass of each frame sees undefined contents, and the graph may reuse the memory.
@@ -554,7 +554,7 @@ There is also a three argument `addTransferPass(name, setup, execute)` whose exe
 
 After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones). `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group. Look at sample 07 for use of this.
 
-## External Sync
+## External Sync (Experimental)
 
 If a resource is also used by work outside the graph (OpenXR, video, CUDA, another process), pass an `ExternalAccess` when importing it. It holds the semaphores to wait on and signal, the layouts on entry and exit, and the queue family that owns it outside the frame. `reset()` clears it, so call the import again with it every frame.
 

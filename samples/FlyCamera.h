@@ -8,6 +8,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 // wasd to move, space and left ctrl for up and down, left shift to go faster, c toggles mouse look
+// this is the same for all samples
 class FlyCamera {
 public:
     struct Options {
