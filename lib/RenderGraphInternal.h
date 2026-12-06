@@ -429,18 +429,30 @@ namespace mythril {
         return UseMismatch::None;
     }
 #endif
+    struct TextureUse {
+        GraphTexture texture;
+        uint32_t version;
+        bool attachment;
+        TextureAccess access;
+        bool write;
+    };
+
+    template<typename Fn>
+    void ForEachTexture(const PassDesc& desc, Fn&& fn) {
+        for (const AttachmentDesc& attachment: desc.attachmentOperations) {
+            fn(TextureUse{ attachment.texDesc.texture, attachment.version, true, {}, true });
+            if (attachment.resolveTexDesc.has_value())
+                fn(TextureUse{ attachment.resolveTexDesc->texture, attachment.resolveVersion, true, {}, true });
+        }
+        for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
+            fn(TextureUse{ dependency.texDesc.texture, dependency.version, false, dependency.access, isWrite(dependency.access) });
+    }
+
     inline PassUses UsesOf(const PassDesc& desc) {
         PassUses uses;
-        const auto texture = [&](const GraphTexture tex, const uint32_t version, const bool write) {
-            uses.textures.push_back({ GraphTextureAccess::index(tex), version, write });
-        };
-        for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-            texture(dependency.texDesc.texture, dependency.version, isWrite(dependency.access));
-        for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-            texture(attachment.texDesc.texture, attachment.version, true);
-            if (attachment.resolveTexDesc.has_value())
-                texture(attachment.resolveTexDesc->texture, attachment.resolveVersion, true);
-        }
+        ForEachTexture(desc, [&](const TextureUse& use) {
+            uses.textures.push_back({ GraphTextureAccess::index(use.texture), use.version, use.write });
+        });
         for (const BufferDependencyDesc& dependency: desc.bufferDependencyOperations)
             uses.buffers.push_back({ GraphBufferAccess::index(dependency.buffer), dependency.version, isWrite(dependency.access) });
         return uses;

@@ -867,13 +867,12 @@ namespace mythril {
         };
         for (const uint32_t pass_idx: culledOrder) {
             const PassDesc& desc = _passDescriptions[pass_idx];
-            for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-                useOf(attachment.texDesc.texture).addAttachment();
-                if (attachment.resolveTexDesc.has_value())
-                    useOf(attachment.resolveTexDesc->texture).addAttachment();
-            }
-            for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-                useOf(dependency.texDesc.texture).add(dependency.access);
+            ForEachTexture(desc, [&](const TextureUse& use) {
+                if (use.attachment)
+                    useOf(use.texture).addAttachment();
+                else
+                    useOf(use.texture).add(use.access);
+            });
         }
         _transientPool.beginCompile();
         for (uint32_t id = 0; id < _textures.size(); ++id) {
@@ -907,13 +906,12 @@ namespace mythril {
         std::unordered_map<BufferHandle, bool> buffers;
 
         void add(const PassDesc& desc) {
-            for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-                attachments.insert(attachment.texDesc.texture);
-                if (attachment.resolveTexDesc.has_value())
-                    attachments.insert(attachment.resolveTexDesc->texture);
-            }
-            for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-                textures[dependency.texDesc.texture] |= isWrite(dependency.access);
+            ForEachTexture(desc, [&](const TextureUse& use) {
+                if (use.attachment)
+                    attachments.insert(use.texture);
+                else
+                    textures[use.texture] |= use.write;
+            });
             for (const BufferDependencyDesc& dependency: desc.bufferDependencyOperations)
                 buffers[dependency.handle] |= isWrite(dependency.access);
         }
@@ -921,13 +919,9 @@ namespace mythril {
 
     static std::vector<GraphTexture> SortedDeclaredTextures(const PassDesc& desc) {
         std::vector<GraphTexture> declared;
-        for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-            declared.push_back(attachment.texDesc.texture);
-            if (attachment.resolveTexDesc.has_value())
-                declared.push_back(attachment.resolveTexDesc->texture);
-        }
-        for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations)
-            declared.push_back(dependency.texDesc.texture);
+        ForEachTexture(desc, [&](const TextureUse& use) {
+            declared.push_back(use.texture);
+        });
         std::ranges::sort(declared, {}, IdOf);
         const auto [first, last] = std::ranges::unique(declared);
         declared.erase(first, last);
@@ -1042,17 +1036,12 @@ namespace mythril {
     }
 
     static bool WritesOutsideGraph(const PassDesc& desc, const std::vector<GraphResource>& textures) {
-        const auto outside = [&](const GraphTexture texture) {
-            return !std::holds_alternative<DeclaredTexture>(ResourceOf(textures, texture).source);
-        };
-        for (const AttachmentDesc& attachment: desc.attachmentOperations) {
-            if (outside(attachment.texDesc.texture) || (attachment.resolveTexDesc.has_value() && outside(attachment.resolveTexDesc->texture)))
-                return true;
-        }
-        for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations) {
-            if (isWrite(dependency.access) && outside(dependency.texDesc.texture))
-                return true;
-        }
+        bool outsideWrite = false;
+        ForEachTexture(desc, [&](const TextureUse& use) {
+            outsideWrite |= use.write && !std::holds_alternative<DeclaredTexture>(ResourceOf(textures, use.texture).source);
+        });
+        if (outsideWrite)
+            return true;
         return std::ranges::any_of(desc.bufferDependencyOperations, [](const BufferDependencyDesc& dependency) {
             return isWrite(dependency.access);
         });
