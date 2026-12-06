@@ -840,7 +840,7 @@ namespace mythril {
         ASSERT_MSG(problem.empty(), "Pipeline '{}' cannot be built, {}.", pipeline.getDebugName(), problem);
 #endif
         if (_currentFrameNumber > 0) {
-            LOG_SYSTEM(LogType::Warning, "Building compute pipeline '{}' after the first frame, this stalls the frame it lands in.", pipeline.getDebugName());
+            LOG_SYSTEM(LogType::Warning, "Building compute pipeline '{}' after the first frame, expect a single-frame stall", pipeline.getDebugName());
         }
         // aliases
         ComputePipelineSpec& spec = pipeline._spec;
@@ -861,7 +861,7 @@ namespace mythril {
         ASSERT_MSG(problem.empty(), "Pipeline '{}' cannot be built, {}.", pipeline.getDebugName(), problem);
 #endif
         if (_currentFrameNumber > 0) {
-            LOG_SYSTEM(LogType::Warning, "Building ray tracing pipeline '{}' after the first frame, this stalls the frame it lands in.", pipeline.getDebugName());
+            LOG_SYSTEM(LogType::Warning, "Building ray tracing pipeline '{}' after the first frame, expect a single-frame stall.", pipeline.getDebugName());
         }
         // aliases
         RayTracingPipelineSpec& spec = pipeline._spec;
@@ -991,7 +991,7 @@ namespace mythril {
         ASSERT_MSG(problem.empty(), "Pipeline '{}' cannot be built, {}.", pipeline.getDebugName(), problem);
 #endif
         if (_currentFrameNumber > 0) {
-            LOG_SYSTEM(LogType::Warning, "Building graphics pipeline '{}' after the first frame, this stalls the frame it lands in.", pipeline.getDebugName());
+            LOG_SYSTEM(LogType::Warning, "Building graphics pipeline '{}' after the first frame, expect a single-frame stall.", pipeline.getDebugName());
         }
 
         GraphicsPipelineSpec& spec = pipeline._spec;
@@ -1112,8 +1112,6 @@ namespace mythril {
             .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
             .unnormalizedCoordinates = VK_FALSE,
         };
-        auto a = this->getPhysicalDeviceProperties10();
-
         if (spec.maxAnisotropic > 1) {
             const float maxSamplerAnisotropy = this->getPhysicalDeviceProperties10().limits.maxSamplerAnisotropy;
             const bool isAnisotropicFilteringSupported = maxSamplerAnisotropy > 1;
@@ -1173,10 +1171,14 @@ namespace mythril {
         const auto count = static_cast<uint32_t>(outTicks.size());
         ASSERT_MSG(first + count <= pool._count, "Query range [{}, {}) is out of bounds for a pool of {} queries!", first, first + count, pool._count);
         const VkResult result = vkGetQueryPoolResults(_vkDevice, pool._vkQueryPool, first, count, outTicks.size_bytes(), outTicks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
-        if (result == VK_NOT_READY)
+        if (result != VK_SUCCESS)
             return false;
-        for (uint64_t& ticks: outTicks)
+        for (uint64_t& ticks: outTicks) {
             ticks &= pool._validBitsMask;
+            // KosmicKrisp marks compute-encoder stamps available with a zero value Metal never sampled
+            if (ticks == 0)
+                return false;
+        }
         return true;
     }
     double CTX::timestampTicksToNs(uint64_t ticks) const {

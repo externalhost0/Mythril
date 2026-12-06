@@ -5,6 +5,7 @@
 - [Background!](#background)
 - [Creation](#creation)
 - [Objects](#objects)
+    - [Host data](#host-data)
     - [Buffers](#buffers)
     - [Images](#images)
     - [Samplers](#samplers)
@@ -81,6 +82,17 @@ Resources are automatically destroyed when their wrapper goes out of scope.
 If you need early explicit cleanup, every wrapper exposes a `CTX::destroy(handle)` path but is only necessary in some edge cases and is generally recommended to avoid using.
 If you want to manually manage your objects you can also call `.release()` on any object, this will return the actual handle of the object and allow you to move it around without it being destroyed after leaving scope. 
 
+## Host data
+
+Every API that takes CPU bytes (`initialData` on buffers and textures, `CTX::upload`, and `TransferBuilder::update` and `upload`) takes a `mythril::HostBytes`. It converts implicitly from:
+- any contiguous range of trivially copyable elements (`std::vector`, `std::array`, `std::span`, C arrays).
+- a single trivially copyable value, such as a `FrameData` struct.
+- `nullptr` or `{}` for no data.
+
+Raw pointers are rejected, so the size always comes from the data itself. Write `.initialData = vertices`, not `vertices.data()`. `HostBytes` only views the data, it does not copy it.
+
+---
+
 ## Buffers
 
 Buffers store arbitrary GPU data: vertex data, storage buffers, indirect draw arguments, etc. Create one with `CTX::createBuffer()`.
@@ -91,7 +103,7 @@ mythril::Buffer vertexBuffer = ctx->createBuffer({
     .size      = sizeof(Vertex) * vertices.size(),
     .usage     = mythril::BufferUsageBits_Storage,
     .storage   = mythril::StorageType::Device,
-    .initialData = vertices.data(),
+    .initialData = vertices,
     .debugName = "Vertex Buffer",
 });
 
@@ -106,7 +118,7 @@ mythril::Buffer uniformBuffer = ctx->createBuffer({
 
 **Good to Knows**:
 - If only render graph passes use the buffer, create it with `graph.createBuffer()` instead, so you don't need to import it. See [Resources](#resources).
-- `initialData` performs a one-time upload at creation. 
+- `initialData` performs a one-time upload at creation. It is a `HostBytes`, see [Host data](#host-data).
 - Though `StorageType::HostVisible` is the default storage setting (for working out of the box reasons), it is reccomend to use `StorageType::Device` since you likely don't need CPU accessible data.
 - `Buffer::gpuAddress()` is only valid on storage buffers with `StorageType::Device`.
 - To read data back to CPU use `CTX::download()`. The buffer must be `StorageType::HostVisible`, otherwise it asserts.
@@ -158,7 +170,7 @@ TextureHandle viewHandle = texture.handle(viewKey);
 ```
 
 **Good to Knows**:
-- `generateMipmaps = true` requires `initialData != nullptr`. If no initial data is provided, mipmaps will not be generated.
+- `generateMipmaps = true` requires non-empty `initialData`, otherwise it asserts.
 - Swapchain images are not user-owned, never call `CTX::destroy()` on a handle retrieved from the swapchain.
 - Cubemaps set `type = TextureType::Type_Cube`. `numLayers` counts cubes, not faces, so the default of 1 gives one cube with 6 faces and more than 1 makes a cube array.
 - MSAA textures (`samples > X1`) used as attachments typically need a resolve step before sampling.
@@ -530,12 +542,12 @@ graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
 - `copy(src, dst)` / `blit(src, dst)`: texture to texture. `copy` also works buffer to buffer.
 - `update(buffer, data, offset)`: up to 64kb, size and offset must be multiples of 4.
 - `upload(buffer, data, offset)`: no size limit, goes through staging.
-- `upload(texture, data)`: one whole mip, tightly packed.
+- `upload(texture, data)`: one whole mip, tightly packed. Takes a range only, a single value is a compile error.
 - `readback(texture, buffer)`: one mip, tightly packed at the start of the buffer.
 - `generateMipmaps(texture)`: fills every mip below the top one with blits.
 - `async()`: run on the transfer queue, then async compute, then main. Blits need the main queue, so `blit` and `generateMipmaps` assert in an async pass.
 
-`update` and `upload` accept a span, any contiguous range or a single trivially copyable value, and the bytes are copied into the graph during setup so your data doesn't need to outlive the call. 
+`update` and `upload` take a `HostBytes` (see [Host data](#host-data)), and the bytes are copied into the graph during setup so your data doesn't need to outlive the call. 
 There is also a three argument `addTransferPass(name, setup, execute)` whose execute gets a `TransferCmd` and runs after the pass's ops, for raw transfer commands through `vk()`.
 
 ## Debugging

@@ -553,14 +553,25 @@ struct GpuTimeline {
         }
         std::vector<Block> fresh;
         std::vector<std::array<uint64_t, 2>> ticks;
-        uint64_t origin = UINT64_MAX;
+        std::vector<uint32_t> ready;
+        uint64_t newest = 0;
         for (uint32_t g = 0; g < groups.size(); ++g) {
             std::array<uint64_t, 2> pair{};
-            if (!ctx.getQueryPoolResults(pool.handle(), firstQuery() + 2 * g, pair)) continue;
-            origin = std::min(origin, pair[0]);
-            fresh.push_back(std::move(groups[g]));
+            if (!ctx.getQueryPoolResults(pool.handle(), firstQuery() + 2 * g, pair) || pair[1] < pair[0]) continue;
+            newest = std::max(newest, pair[1]);
+            ready.push_back(g);
             ticks.push_back(pair);
         }
+        // drop stamps from older frames, some drivers report an earlier frame's value as available
+        uint64_t origin = UINT64_MAX;
+        size_t kept = 0;
+        for (size_t i = 0; i < ready.size(); ++i) {
+            if (ctx.timestampTicksToNs(newest - ticks[i][0]) > 1e9) continue;
+            origin = std::min(origin, ticks[i][0]);
+            fresh.push_back(std::move(groups[ready[i]]));
+            ticks[kept++] = ticks[i];
+        }
+        ticks.resize(kept);
         for (size_t i = 0; i < fresh.size(); ++i) {
             fresh[i].startMs = ctx.timestampTicksToNs(ticks[i][0] - origin) * 1e-6;
             fresh[i].endMs = ctx.timestampTicksToNs(ticks[i][1] - origin) * 1e-6;
