@@ -409,6 +409,7 @@ namespace mythril {
         VkPhysicalDeviceVulkan13Features requiredfeatures13 = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             .pNext = &requiredfeatures12,
+            .shaderDemoteToHelperInvocation = VK_TRUE,
             .computeFullSubgroups = supportedfeatures13.computeFullSubgroups,
             .synchronization2 = VK_TRUE,
             .dynamicRendering = VK_TRUE,
