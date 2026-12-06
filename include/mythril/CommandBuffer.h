@@ -129,7 +129,7 @@ namespace mythril {
         void cmdSetScissorImpl(VkExtent2D extent2D);
 
         void bufferBarrierImpl(const detail::AllocatedBuffer& buf, StageAccess src, StageAccess dst);
-        void orderAfterPreviousDispatchImpl();
+        void observeDispatchImpl();
 
         // helpers
         void CheckTextureRenderingUsage(const detail::AllocatedTexture& source, const detail::AllocatedTexture& destination, const char* operation) const;
@@ -153,7 +153,6 @@ namespace mythril {
         const PassMember* _activeMember = nullptr;
 
         bool _isRendering = false; // cmdBeginRendering
-        bool _hasDispatchedInPass = false;
 
         SubmitHandle _lastSubmitHandle = {};
         uint32_t _viewMask = 0;

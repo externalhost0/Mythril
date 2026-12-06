@@ -337,35 +337,4 @@ namespace mythril::vkinfo {
         info.subresourceRange.aspectMask = aspectFlags;
         return info;
     }
-
-    VkImageMemoryBarrier2 CreateImageMemoryBarrier2(VkImage image, VkFormat format, VkImageLayout currentLayout, VkImageLayout newLayout, bool isResolveAttachment) {
-        VkImageMemoryBarrier2 info = {};
-        info.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        info.pNext = nullptr;
-
-        info.image = image;
-        info.oldLayout = currentLayout;
-        info.newLayout = newLayout;
-
-        info.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        info.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-        vkutil::StageAccess srcStage = vkutil::GetPipelineStageAccess(currentLayout);
-        vkutil::StageAccess dstStage = vkutil::GetPipelineStageAccess(newLayout);
-        if (isResolveAttachment && vkutil::IsFormatDepthOrStencil(format)) {
-            // https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#renderpass-resolve-operations
-            srcStage.stage |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dstStage.stage |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-            srcStage.access |= VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-            dstStage.access |= VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        }
-        info.srcStageMask = srcStage.stage;
-        info.srcAccessMask = srcStage.access;
-        info.dstStageMask = dstStage.stage;
-        info.dstAccessMask = dstStage.access;
-
-        info.subresourceRange = VkImageSubresourceRange{ vkutil::AspectMaskFromFormat(format), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
-
-        return info;
-    }
 } // namespace mythril::vkinfo

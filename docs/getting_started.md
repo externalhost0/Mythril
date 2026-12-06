@@ -372,7 +372,7 @@ graph.addRayTracingPass<TracePass>("trace", [&](mythril::RayTracingPassBuilder& 
 - `build(structure, inputs, instanced)` and `refit(...)` write the structure, like any other write. `inputs` are all the buffers the structure was created from. For a TLAS, `instanced` names each BLAS that its instances point to, and a pass that reads the TLAS also reads those BLASes.
 - `refit` keeps the topology and only moves the geometry. The structure needs `VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR` in its `buildFlags`.
 - A pass that traces rays reads the structure with `b.dependency(structure)`.
-- A pass that builds or refits never runs on the transfer queue, because the transfer queue cannot build acceleration structures. With `async()` it runs on async compute, and otherwise on the main queue.
+- A pass that builds or refits wont run on the transfer queue, because the transfer queue cannot build acceleration structures. (FIXME)
 
 # RenderGraph
 
@@ -508,10 +508,10 @@ You can also pass a span of textures to declare many at once with the same acces
 ### Pass Options
 
 These can called on the builder during the setup phase:
-- `async()` (compute, ray tracing, transfer): run on the async compute or transfer queue when the device has one, otherwise it falls back to the main queue. Ownership transfers between queues are handled for you.
-- `executeCmdsInOrder()` (compute, ray tracing): dispatches inside a pass are unordered by default, use this when one reads what a previous one wrote (ie: a mip chain). It costs a barrier between each command.
-- `sideEffect()` (graphics, compute, ray tracing): passes whose output nothing reads are culled, use this to keep one alive that writes something the graph can't see (queries, bindless writes, debug printf).
-- `multiview(layerCount, viewMask)` (graphics).
+- `async()` *(compute, ray tracing, transfer)*: run on the async compute or transfer queue when the device has one, otherwise it falls back to the main queue. Ownership transfers between queues are handled for you.
+- Dispatches inside one pass have no order between them. When one reads what a previous one wrote (ie: a mip chain), put each step in its own pass so the graph places the barrier.
+- `sideEffect()` *(graphics, compute, ray tracing)*: passes whose output nothing reads are culled, use this to keep one alive that writes something the graph can't see (queries, bindless writes, debug printf).
+- `multiview(layerCount, viewMask)` *(graphics)*.
 
 <a id="add-transfer-pass"></a>
 ### Transfer Passes
@@ -540,7 +540,7 @@ There is also a three argument `addTransferPass(name, setup, execute)` whose exe
 
 ## Debugging
 
-After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones). `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group.
+After compiling you can inspect what the graph did with `graph.schedule()` (the passes in record order, then the culled ones). `execute()` also takes an optional timestamps `QueryPool`, which gets a begin/end pair per merge group. Look at sample 07 for use of this.
 
 ## External Sync
 

@@ -201,7 +201,7 @@ namespace mythril {
 
     void CommandBuffer::cmdDispatchThreadGroup(const Dimensions& threadGroupCount) {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
-        orderAfterPreviousDispatchImpl();
+        observeDispatchImpl();
         MYTH_PROFILER_GPU_COMMAND_ZONE("cmdDispatchThreadGroup()", _wrapper->_cmdBuf, MYTH_PROFILER_COLOR_COMMAND);
 
         vkCmdDispatch(_wrapper->_cmdBuf, threadGroupCount.width, threadGroupCount.height, threadGroupCount.depth);
@@ -211,26 +211,16 @@ namespace mythril {
         ASSERT_MSG(buf.isIndirectBuffer(), "Buffer '{}' is not an indirect buffer, please have its usage include 'BufferUsageBits_Indirect'!", buf.getDebugName());
         ASSERT_MSG(offset % 4 == 0, "Indirect offset {} must be a multiple of 4!", offset);
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
-        orderAfterPreviousDispatchImpl();
+        observeDispatchImpl();
         MYTH_PROFILER_GPU_COMMAND_ZONE("cmdDispatchIndirect()", _wrapper->_cmdBuf, MYTH_PROFILER_COLOR_COMMAND);
 
         vkCmdDispatchIndirect(_wrapper->_cmdBuf, buf._vkBuffer, offset);
     }
-    void CommandBuffer::orderAfterPreviousDispatchImpl() {
+    void CommandBuffer::observeDispatchImpl() {
 #ifdef DEBUG
         if (_graph && _activePass && _activeMember)
             _graph->observeDispatch(*_activePass, *_activeMember);
 #endif
-        const bool needsBarrier = _hasDispatchedInPass && _activePass && _activePass->inOrderBarrier.has_value();
-        _hasDispatchedInPass = true;
-        if (!needsBarrier)
-            return;
-        const VkDependencyInfo dependencyInfo = {
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .memoryBarrierCount = 1,
-            .pMemoryBarriers = &_activePass->inOrderBarrier.value(),
-        };
-        vkCmdPipelineBarrier2(_wrapper->_cmdBuf, &dependencyInfo);
     }
     void CommandBuffer::cmdTraceRays(const Dimensions& queryDimension) {
         if (!_ctx->isExtensionEnabled(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME)) {
@@ -238,7 +228,7 @@ namespace mythril {
             return;
         }
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_COMMAND);
-        orderAfterPreviousDispatchImpl();
+        observeDispatchImpl();
         MYTH_PROFILER_GPU_COMMAND_ZONE("cmdTraceRays()", _wrapper->_cmdBuf, MYTH_PROFILER_COLOR_COMMAND);
         AllocatedRayTracingPipeline* rtpipeline = this->_ctx->_rayTracingPipelinePool.get(std::get<RayTracingPipelineHandle>(_currentPipelineHandle));
         vkCmdTraceRaysKHR(_wrapper->_cmdBuf,
@@ -666,7 +656,6 @@ namespace mythril {
     void CommandBuffer::resetMemberStateImpl() {
         _currentPipelineInfo = nullptr;
         _currentPipelineHandle = {};
-        _hasDispatchedInPass = false;
         if (!_isRendering)
             return;
         const VkExtent2D extent = _activePass->renderArea.extent;

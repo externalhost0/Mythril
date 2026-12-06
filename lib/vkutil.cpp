@@ -171,7 +171,7 @@ namespace mythril::vkutil {
     }
 
     // we make alot of calls to this so this small function helps
-    void ImageMemoryBarrier2(VkCommandBuffer cmd, VkImage image, StageAccess src, StageAccess dst, VkImageLayout oldLayout, VkImageLayout newLayout, VkImageSubresourceRange range) {
+    void ImageMemoryBarrier2(VkCommandBuffer cmd, VkImage image, StageAccess src, StageAccess dst, VkImageLayout oldLayout, VkImageLayout newLayout, VkImageSubresourceRange range, uint32_t srcFamily, uint32_t dstFamily) {
         const VkImageMemoryBarrier2 barrier = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
             .pNext = nullptr,
@@ -184,8 +184,8 @@ namespace mythril::vkutil {
             .oldLayout = oldLayout,
             .newLayout = newLayout,
 
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .srcQueueFamilyIndex = srcFamily,
+            .dstQueueFamilyIndex = dstFamily,
 
             .image = image,
             .subresourceRange = range,
@@ -198,15 +198,15 @@ namespace mythril::vkutil {
         };
         vkCmdPipelineBarrier2(cmd, &di);
     }
-    void BufferMemoryBarrier2(VkCommandBuffer cmd, VkBuffer buffer, StageAccess src, StageAccess dst, VkDeviceSize offset, VkDeviceSize size) {
+    void BufferMemoryBarrier2(VkCommandBuffer cmd, VkBuffer buffer, StageAccess src, StageAccess dst, VkDeviceSize offset, VkDeviceSize size, uint32_t srcFamily, uint32_t dstFamily) {
         const VkBufferMemoryBarrier2 barrier = {
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
             .srcStageMask = src.stage,
             .srcAccessMask = src.access,
             .dstStageMask = dst.stage,
             .dstAccessMask = dst.access,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .srcQueueFamilyIndex = srcFamily,
+            .dstQueueFamilyIndex = dstFamily,
             .buffer = buffer,
             .offset = offset,
             .size = size,
@@ -215,6 +215,21 @@ namespace mythril::vkutil {
             .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
             .bufferMemoryBarrierCount = 1,
             .pBufferMemoryBarriers = &barrier,
+        };
+        vkCmdPipelineBarrier2(cmd, &di);
+    }
+    void MemoryBarrier2(VkCommandBuffer cmd, StageAccess src, StageAccess dst) {
+        const VkMemoryBarrier2 barrier = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+            .srcStageMask = src.stage,
+            .srcAccessMask = src.access,
+            .dstStageMask = dst.stage,
+            .dstAccessMask = dst.access,
+        };
+        const VkDependencyInfo di = {
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .memoryBarrierCount = 1,
+            .pMemoryBarriers = &barrier,
         };
         vkCmdPipelineBarrier2(cmd, &di);
     }

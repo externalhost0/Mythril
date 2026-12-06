@@ -125,10 +125,8 @@ namespace mythril {
                     const AllocatedAccelerationStructure* live = buffer.structure ? rCtx._accelerationStructurePool.get(buffer.structure->handle) : nullptr;
                     return live && live->_vkDeviceAddress == value;
                 });
-                if (graphStructure == _buffers.end()) {
-                    dispatches.untracked = true;
+                if (graphStructure == _buffers.end())
                     continue;
-                }
                 const bool declared = std::ranges::any_of(member.bufferDependencies, [&](const BufferDependencyDesc& dependency) {
                     return dependency.handle == graphStructure->handle && dependency.access == BufferAccess::AccelerationStructureRead;
                 });
@@ -137,7 +135,6 @@ namespace mythril {
                 continue;
             }
             if (field.kind == PushField::Kind::Pointer) {
-                dispatches.untracked = true;
                 for (const GraphBufferResource& buffer: _buffers) {
                     const AllocatedBuffer& allocated = rCtx.view(buffer.handle);
                     if (value < allocated._vkDeviceAddress || value >= allocated._vkDeviceAddress + allocated._bufferSize)
@@ -170,8 +167,6 @@ namespace mythril {
                     LOG_PASS(LogType::Warning, pass, "'{}' passes graph texture '{}' as '{}' of pipeline '{}' without declaring it, so nothing orders or transitions it. Declare the texture.", member.name, nameOf(texture), field.varName, pipeline);
                 break;
             }
-            if (id == _textures.size())
-                dispatches.untracked = true;
         }
     }
     void RenderGraph::observeDispatch(const CompiledPass& pass, const PassMember& member) const {
@@ -185,14 +180,11 @@ namespace mythril {
             const uint8_t before = it == dispatches.earlier.end() ? 0 : it->second & (kReadUse | kMayWrite);
             if (!now || !before || ((now | before) & kMayWrite) == 0)
                 continue;
-            dispatches.dependent = true;
-            const std::string_view name = nameOf(GraphTextureAccess::make(id));
-            if (!pass.inOrderBarrier && isNew("unordered dispatch " + member.name))
-                LOG_PASS(LogType::Warning, pass, "'{}' dispatches use '{}' after an earlier dispatch in the pass used it, and one of them may write it, but nothing orders the dispatches. Call executeCmdsInOrder().", member.name, name);
+            if (isNew("unordered dispatch " + member.name))
+                LOG_PASS(LogType::Warning, pass, "'{}' dispatches use '{}' after an earlier dispatch in the pass used it, and one of them may write it, but nothing orders dispatches in one pass. Move the dependent dispatch into its own pass.", member.name, nameOf(GraphTextureAccess::make(id)));
         }
         for (const auto& [id, use]: dispatches.next)
             dispatches.earlier[id] |= use;
-        ++dispatches.count;
         dispatches.dispatchedSincePush = true;
     }
     void RenderGraph::reportDepthBlockedMerges(const size_t passIdx) const {
@@ -264,9 +256,6 @@ namespace mythril {
                     break;
             }
         }
-        const DebugState::ObservedDispatches& dispatches = _debug->observedDispatches;
-        if (pass.inOrderBarrier && dispatches.count > 0 && !dispatches.dependent && !dispatches.untracked && isNew("needless in order " + member.name))
-            LOG_PASS(LogType::Suggestion, pass, "'{}' calls executeCmdsInOrder(), but no dispatch uses a texture that an earlier dispatch may have written, or writes one an earlier dispatch used. Remove executeCmdsInOrder() to skip the barrier between dispatches.", member.name);
         _debug->observedUses.clear();
         _debug->observedBufferUses.clear();
         _debug->observedDispatches = {};

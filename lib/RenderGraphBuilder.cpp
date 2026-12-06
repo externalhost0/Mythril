@@ -66,6 +66,7 @@ namespace mythril {
 #endif
         return { handle, rCtx.getTextureDimensions(handle) };
     }
+
     TextureArea RenderGraph::resolveArea(const CTX& rCtx, const CompiledPass& pass, const PassMember& member, const GraphTexture texture) const {
         resolve(rCtx, pass, member, texture);
         const TextureShape shape = shapeOf(rCtx, texture);
@@ -549,22 +550,14 @@ namespace mythril {
         }
     }
 
-    static constexpr bool IsAttachmentImageLayout(VkImageLayout layout) {
-        switch (layout) {
-            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-            case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:
-            case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
-            case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
-            case VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL:
-            case VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL:
-                return true;
-            default:
-                return false;
-        }
-    }
     static constexpr VkImageSubresourceRange MakeVkRange(VkFormat fmt, SubresourceRange range) {
-        return { vkutil::AspectMaskFromFormat(fmt), range.baseMip, range.numMips, range.baseLayer, range.numLayers };
+        return {
+            .aspectMask = vkutil::AspectMaskFromFormat(fmt),
+            .baseMipLevel = range.baseMip,
+            .levelCount = range.numMips,
+            .baseArrayLayer = range.baseLayer,
+            .layerCount = range.numLayers
+        };
     }
     TextureShape RenderGraph::shapeOf(const CTX& rCtx, const GraphTexture texture) const {
         if (const auto* declared = std::get_if<DeclaredTexture>(&ResourceOf(_textures, texture).source)) {
@@ -722,33 +715,6 @@ namespace mythril {
         }
         for (const BufferDependencyDesc& dependency_desc: passDesc.bufferDependencyOperations)
             AddBufferBarrier(outPass.bufferBarriers, dependency_desc.handle, vkutil::GetBufferStageAccess(dependency_desc.access, passDesc.type));
-    }
-
-    static std::optional<VkMemoryBarrier2> BuildInOrderBarrier(const CompiledPass& pass) {
-        constexpr VkAccessFlags2 kWriteAccess = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        StageAccess src{};
-        StageAccess dst{};
-        auto accumulate = [&](const StageAccess& mask) {
-            dst.stage |= mask.stage;
-            dst.access |= mask.access;
-            if (mask.access & kWriteAccess) {
-                src.stage |= mask.stage;
-                src.access |= mask.access & kWriteAccess;
-            }
-        };
-        for (const CompiledImageBarrier& barrier: pass.imageBarriers)
-            accumulate(barrier.dstMask);
-        for (const CompiledBufferBarrier& barrier: pass.bufferBarriers)
-            accumulate(barrier.dstMask);
-        if (src.access == 0)
-            return std::nullopt;
-        return VkMemoryBarrier2{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-            .srcStageMask = src.stage,
-            .srcAccessMask = src.access,
-            .dstStageMask = dst.stage,
-            .dstAccessMask = dst.access,
-        };
     }
 
     void RenderGraph::planAttachments(const CTX& rCtx, const PassDesc& pass_desc, CompiledPass& outPass) const {
@@ -1000,8 +966,6 @@ namespace mythril {
             return kMemberHazardBlocker;
         if (next.queue != group.queue)
             return "a different queue";
-        if (group.inOrderBarrier || next.inOrderBarrier)
-            return "executeCmdsInOrder()";
         if (next.layerCount != group.layerCount || next.viewMask != group.viewMask)
             return "multiview() layer count or view mask";
         if (next.renderArea.offset.x != group.renderArea.offset.x || next.renderArea.offset.y != group.renderArea.offset.y ||
@@ -1237,8 +1201,6 @@ namespace mythril {
             // execute submits this frame with the timeline value frame number + 1
             for (const BufferDependencyDesc& dependency: pass_desc.bufferDependencyOperations)
                 rCtx.access(dependency.handle)._graphTimelineValue = rCtx.getCurrentFrameNumber() + 1;
-            if (pass_desc.executeInOrder)
-                compiled_pass.inOrderBarrier = BuildInOrderBarrier(compiled_pass);
 
             CompilingPass& record = records.emplace_back(std::move(compiled_pass));
             record.use.add(pass_desc);
@@ -1629,6 +1591,7 @@ namespace mythril {
         }
     }
 
+
     // the wait covers memory, so the trackers only need to chain later barriers through its stage
     void RenderGraph::recordExternalEntry(CommandBuffer& cmd, ImmediateCommands& imm, const ExternalUse& use) {
         const ExternalAccess& access = use.access;
@@ -1639,50 +1602,22 @@ namespace mythril {
             .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             .access = VK_ACCESS_2_NONE,
         };
+        constexpr StageAccess kAcquireDst = {
+            .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+        };
         if (!use.texture.valid()) {
             _bufferTrackers[use.buffer] = {};
-            if (acquires) {
-                const VkBufferMemoryBarrier2 barrier = {
-                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-                    .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                    .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                    .srcQueueFamilyIndex = access.ownerFamily,
-                    .dstQueueFamilyIndex = imm.getQueueFamilyIndex(),
-                    .buffer = cmd._ctx->view(use.buffer)._vkBuffer,
-                    .size = VK_WHOLE_SIZE,
-                };
-                const VkDependencyInfo info = {
-                    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                    .bufferMemoryBarrierCount = 1,
-                    .pBufferMemoryBarriers = &barrier,
-                };
-                vkCmdPipelineBarrier2(cmd._wrapper->_cmdBuf, &info);
-            }
+            if (acquires)
+                vkutil::BufferMemoryBarrier2(cmd._wrapper->_cmdBuf, cmd._ctx->view(use.buffer)._vkBuffer, {}, kAcquireDst, 0, VK_WHOLE_SIZE, access.ownerFamily, imm.getQueueFamilyIndex());
             return;
         }
         const TextureHandle handle = ResolveHandle(_textures, *cmd._ctx, use.texture);
         AllocatedTexture& texture = cmd._ctx->access(handle);
         const SubresourceRange whole = { 0, texture.getNumMips(), 0, texture.getNumLayers() };
         // an UNDEFINED entry drops the contents, so the transfer is skipped
-        if (acquires && access.entryLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
-            const VkImageMemoryBarrier2 barrier = {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                .oldLayout = access.entryLayout,
-                .newLayout = access.entryLayout,
-                .srcQueueFamilyIndex = access.ownerFamily,
-                .dstQueueFamilyIndex = imm.getQueueFamilyIndex(),
-                .image = texture.getImage(),
-                .subresourceRange = MakeVkRange(texture.getFormat(), whole),
-            };
-            const VkDependencyInfo info = {
-                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                .imageMemoryBarrierCount = 1,
-                .pImageMemoryBarriers = &barrier,
-            };
-            vkCmdPipelineBarrier2(cmd._wrapper->_cmdBuf, &info);
-        }
+        if (acquires && access.entryLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+            vkutil::ImageMemoryBarrier2(cmd._wrapper->_cmdBuf, texture.getImage(), {}, kAcquireDst, access.entryLayout, access.entryLayout, MakeVkRange(texture.getFormat(), whole), access.ownerFamily, imm.getQueueFamilyIndex());
         texture.setLayout(whole, access.entryLayout);
         TextureAccessCache& cache = TrackerOf(_resourceTrackers, texture, handle);
         cache.masks.set(whole, kAfterWait);
@@ -1691,41 +1626,19 @@ namespace mythril {
 
     void RenderGraph::recordExternalExit(CommandBuffer& cmd, ImmediateCommands& imm, const ExternalUse& use) const {
         const ExternalAccess& access = use.access;
-        if (access.ownerFamily != VK_QUEUE_FAMILY_IGNORED && access.ownerFamily != imm.getQueueFamilyIndex()) {
-            VkDependencyInfo info = {
-                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        const uint32_t family = imm.getQueueFamilyIndex();
+        if (access.ownerFamily != VK_QUEUE_FAMILY_IGNORED && access.ownerFamily != family) {
+            constexpr StageAccess kReleaseSrc = {
+                .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                .access = VK_ACCESS_2_MEMORY_WRITE_BIT,
             };
-            VkBufferMemoryBarrier2 bufferBarrier{};
-            VkImageMemoryBarrier2 imageBarrier{};
             if (!use.texture.valid()) {
-                bufferBarrier = {
-                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-                    .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                    .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
-                    .srcQueueFamilyIndex = imm.getQueueFamilyIndex(),
-                    .dstQueueFamilyIndex = access.ownerFamily,
-                    .buffer = cmd._ctx->view(use.buffer)._vkBuffer,
-                    .size = VK_WHOLE_SIZE,
-                };
-                info.bufferMemoryBarrierCount = 1;
-                info.pBufferMemoryBarriers = &bufferBarrier;
+                vkutil::BufferMemoryBarrier2(cmd._wrapper->_cmdBuf, cmd._ctx->view(use.buffer)._vkBuffer, kReleaseSrc, {}, 0, VK_WHOLE_SIZE, family, access.ownerFamily);
             } else {
                 const AllocatedTexture& texture = cmd._ctx->view(ResolveHandle(_textures, *cmd._ctx, use.texture));
-                imageBarrier = {
-                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                    .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                    .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
-                    .oldLayout = access.exitLayout,
-                    .newLayout = access.exitLayout,
-                    .srcQueueFamilyIndex = imm.getQueueFamilyIndex(),
-                    .dstQueueFamilyIndex = access.ownerFamily,
-                    .image = texture.getImage(),
-                    .subresourceRange = MakeVkRange(texture.getFormat(), { 0, texture.getNumMips(), 0, texture.getNumLayers() }),
-                };
-                info.imageMemoryBarrierCount = 1;
-                info.pImageMemoryBarriers = &imageBarrier;
+                const SubresourceRange whole = { 0, texture.getNumMips(), 0, texture.getNumLayers() };
+                vkutil::ImageMemoryBarrier2(cmd._wrapper->_cmdBuf, texture.getImage(), kReleaseSrc, {}, access.exitLayout, access.exitLayout, MakeVkRange(texture.getFormat(), whole), family, access.ownerFamily);
             }
-            vkCmdPipelineBarrier2(cmd._wrapper->_cmdBuf, &info);
         }
         if (access.signalSemaphore)
             imm.signalSemaphore(access.signalSemaphore, access.signalValue);
@@ -1743,29 +1656,10 @@ namespace mythril {
         });
         src = ClampToQueue(*cmd._ctx, cmd._queue, src);
         transfer.recordedLayouts.clear();
-        std::vector<VkImageMemoryBarrier2> barriers;
         texture._recordedLayout.forEachOverlapping(transfer.range, [&](const SubresourceRange& range, const VkImageLayout layout) {
             transfer.recordedLayouts.emplace_back(range, layout);
-            barriers.push_back({
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                .srcStageMask = src.stage,
-                .srcAccessMask = src.access,
-                .dstStageMask = VK_PIPELINE_STAGE_2_NONE,
-                .dstAccessMask = VK_ACCESS_2_NONE,
-                .oldLayout = layout,
-                .newLayout = returns ? layout : target.dstLayout,
-                .srcQueueFamilyIndex = transfer.srcFamily,
-                .dstQueueFamilyIndex = transfer.dstFamily,
-                .image = texture.getImage(),
-                .subresourceRange = MakeVkRange(texture.getFormat(), range),
-            });
+            vkutil::ImageMemoryBarrier2(cmd._wrapper->_cmdBuf, texture.getImage(), src, {}, layout, returns ? layout : target.dstLayout, MakeVkRange(texture.getFormat(), range), transfer.srcFamily, transfer.dstFamily);
         });
-        const VkDependencyInfo dependency = {
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size()),
-            .pImageMemoryBarriers = barriers.data(),
-        };
-        vkCmdPipelineBarrier2(cmd._wrapper->_cmdBuf, &dependency);
         if (!returns)
             texture.setLayout(transfer.range, target.dstLayout);
         cache.masks.set(transfer.range, {
@@ -1784,29 +1678,8 @@ namespace mythril {
         }
                                         : target.dstMask;
         AllocatedTexture& texture = cmd._ctx->access(target.handle);
-        std::vector<VkImageMemoryBarrier2> barriers;
-        barriers.reserve(transfer.recordedLayouts.size());
-        for (const auto& [range, layout]: transfer.recordedLayouts) {
-            barriers.push_back({
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
-                .srcAccessMask = VK_ACCESS_2_NONE,
-                .dstStageMask = dst.stage,
-                .dstAccessMask = dst.access,
-                .oldLayout = layout,
-                .newLayout = returns ? layout : target.dstLayout,
-                .srcQueueFamilyIndex = transfer.srcFamily,
-                .dstQueueFamilyIndex = transfer.dstFamily,
-                .image = texture.getImage(),
-                .subresourceRange = MakeVkRange(texture.getFormat(), range),
-            });
-        }
-        const VkDependencyInfo dependency = {
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size()),
-            .pImageMemoryBarriers = barriers.data(),
-        };
-        vkCmdPipelineBarrier2(cmd._wrapper->_cmdBuf, &dependency);
+        for (const auto& [range, layout]: transfer.recordedLayouts)
+            vkutil::ImageMemoryBarrier2(cmd._wrapper->_cmdBuf, texture.getImage(), {}, dst, layout, returns ? layout : target.dstLayout, MakeVkRange(texture.getFormat(), range), transfer.srcFamily, transfer.dstFamily);
         TextureAccessCache& cache = TrackerOf(_resourceTrackers, texture, target.handle);
         cache.masks.set(transfer.range, dst);
         cache.layoutVersion = texture.getLayoutVersion();
@@ -2075,19 +1948,15 @@ namespace mythril {
             });
         });
         if (hostReads) {
-            constexpr VkMemoryBarrier2 kToHost = {
-                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
-                .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
-                .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
+            constexpr StageAccess kGpuWrites = {
+                .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                .access = VK_ACCESS_2_MEMORY_WRITE_BIT,
             };
-            const VkDependencyInfo toHost = {
-                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                .memoryBarrierCount = 1,
-                .pMemoryBarriers = &kToHost,
+            constexpr StageAccess kHostRead = {
+                .stage = VK_PIPELINE_STAGE_2_HOST_BIT,
+                .access = VK_ACCESS_2_HOST_READ_BIT,
             };
-            vkCmdPipelineBarrier2(lanes[0]->_wrapper->_cmdBuf, &toHost);
+            vkutil::MemoryBarrier2(lanes[0]->_wrapper->_cmdBuf, kGpuWrites, kHostRead);
         }
         for (const ExternalUse& use: _externals) {
             if (use.first != ExternalUse::kUnused)

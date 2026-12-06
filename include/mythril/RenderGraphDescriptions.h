@@ -250,6 +250,8 @@ namespace mythril {
         GraphTexture dst;
     };
     // bytes live in the graph's per-frame arena
+
+
     struct UpdateOp {
         BufferHandle dst;
         size_t dstOffset = 0;
@@ -322,7 +324,6 @@ namespace mythril {
         uint32_t viewMask = 0;
         // the queue comes from the pass kind at compile, async only asks for one
         bool async = false;
-        bool executeInOrder = false;
         bool sideEffect = false;
     };
 } // namespace mythril

@@ -221,11 +221,6 @@ namespace mythril {
         void dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
             base.dependency(structure, access);
         }
-        // dispatches in this pass are unordered unless requested, use when one dispatch reads what a previous one wrote (ie: mip chain)
-        // has a performance overhead so only use if the commands in your pass need to be dependent on previous
-        void executeCmdsInOrder() {
-            this->base._passSource.executeInOrder = true;
-        }
         // runs on the async compute queue, or on main when there is none
         void async() {
             this->base._passSource.async = true;
@@ -260,9 +255,6 @@ namespace mythril {
         }
         void dependency(const GraphAccelerationStructure structure, const AccelerationStructureAccess access = AccelerationStructureAccess::Read) {
             base.dependency(structure, access);
-        }
-        void executeCmdsInOrder() {
-            this->base._passSource.executeInOrder = true;
         }
         // runs on the async compute queue, or on main when there is none
         void async() {

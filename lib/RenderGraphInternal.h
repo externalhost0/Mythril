@@ -288,7 +288,6 @@ namespace mythril {
         // callbacks recorded in order inside this pass's barriers and rendering scope, empty for transfer passes
         std::vector<PassMember> members;
         std::vector<TransferOp> transferOps;
-        std::optional<VkMemoryBarrier2> inOrderBarrier;
 
         // new info transformed from source on compile()
         std::vector<AttachmentInfo> colorAttachments;
@@ -735,11 +734,7 @@ namespace mythril {
             // graph textures the pushes since the last dispatch name, the next dispatch uses them
             std::unordered_map<uint32_t, uint8_t> next;
             std::unordered_map<uint32_t, uint8_t> earlier;
-            uint32_t count = 0;
             bool dispatchedSincePush = false;
-            bool dependent = false;
-            // a pointer or a texture outside the graph, the in-order barrier may order it
-            bool untracked = false;
         };
         ObservedDispatches observedDispatches;
         // compiled index of each group whose merge with the next is blocked only by depth, record decides if depth can be added

@@ -1308,11 +1308,12 @@ int main() {
             mythril::GraphBuffer indirectBuffer;
             uint32_t drawCount = 0;
         };
-        struct BloomChain {
+        struct BloomStep {
             mythril::ComputePipelineHandle pipeline;
-            mythril::GraphTexture source;
-            mythril::GraphTexture mips[kNumColorMips];
+            mythril::GraphTexture in;
+            mythril::GraphTexture out;
             mythril::SamplerSlot sampler;
+            uint32_t mip = 0;
             float filterRadius = 0.f;
         };
 
@@ -1529,38 +1530,25 @@ int main() {
                     cmd.cmdBindIndexBuffer(d.indexBuffer);
                     cmd.cmdDrawIndexed(Primitives::kHexIndices.size(), d.instanceCount);
                 });
-            const auto setupBloomChain = [&](mythril::ComputePassBuilder& b, BloomChain& d, const mythril::ComputePipeline& pipeline, std::optional<uint32_t> readOnlyMip, std::optional<uint32_t> writeOnlyMip) {
-                for (uint32_t i = 0; i < kNumColorMips; i++) {
-                    const mythril::TextureAccess access = (i == readOnlyMip)    ? mythril::TextureAccess::Sampled
-                                                          : (i == writeOnlyMip) ? mythril::TextureAccess::StorageWrite
-                                                                                : mythril::TextureAccess::StorageReadWrite;
-                    b.dependency(rgOffscreenColorTexs[i], access);
-                }
-                b.executeCmdsInOrder();
-                d.pipeline = pipeline.handle();
-                std::ranges::copy(rgOffscreenColorTexs, d.mips);
-                d.sampler = clampSampler;
-                d.filterRadius = filter_radius;
-            };
-            graph.addComputePass<BloomChain>("Downsampling", [&](mythril::ComputePassBuilder& b, BloomChain& d) {
-                b.dependency(rgOffscreenColorTarget, mythril::TextureAccess::Sampled);
-                setupBloomChain(b, d, downsampleComputePipeline, std::nullopt, kNumColorMips - 1);
-                d.source = rgOffscreenColorTarget;
-            },
-                [](const BloomChain& d, mythril::ComputeCmd& cmd) {
-                    cmd.cmdBindComputePipeline(d.pipeline);
-                    for (int i = 0; i < kNumColorMips; i++) {
-                        const mythril::ResolvedTexture out = cmd.texture(d.mips[i]);
+            for (uint32_t i = 0; i < kNumColorMips; i++) {
+                graph.addComputePass<BloomStep>(std::format("Downsampling {}", i).c_str(), [&](mythril::ComputePassBuilder& b, BloomStep& d) {
+                    d = { downsampleComputePipeline.handle(), i == 0 ? rgOffscreenColorTarget : rgOffscreenColorTexs[i - 1], rgOffscreenColorTexs[i], clampSampler, i };
+                    b.dependency(d.in, i == 0 ? mythril::TextureAccess::Sampled : mythril::TextureAccess::StorageRead);
+                    b.dependency(d.out, mythril::TextureAccess::StorageWrite);
+                },
+                    [](const BloomStep& d, mythril::ComputeCmd& cmd) {
+                        cmd.cmdBindComputePipeline(d.pipeline);
+                        const mythril::ResolvedTexture out = cmd.texture(d.out);
                         const shaders::Downsample::DownsamplePushConstants push{
-                            .srcTexture = cmd.texture(i == 0 ? d.source : d.mips[i - 1]),
+                            .srcTexture = cmd.texture(d.in),
                             .outTexture = out,
                             .sampler = d.sampler,
-                            .mipLevel = static_cast<uint32_t>(i),
+                            .mipLevel = d.mip,
                         };
                         cmd.cmdPushConstants(push);
                         cmd.cmdDispatchThreadGroup(sample::GroupsFor({ out.dimensions.width, out.dimensions.height }, shaders::Downsample::kThreadGroupSize));
-                    }
-                });
+                    });
+            }
             struct LuminanceConvert {
                 mythril::ComputePipelineHandle pipeline;
                 mythril::GraphTexture lowResColor;
@@ -1586,25 +1574,26 @@ int main() {
                     const auto groupY = static_cast<uint32_t>(static_cast<float>(texDims.height + static_cast<uint32_t>(threadsPerGroup.y) - 1u) / threadsPerGroup.y);
                     cmd.cmdDispatchThreadGroup({ groupX, groupY, 1 });
                 });
-            graph.addComputePass<BloomChain>("Upsampling", [&](mythril::ComputePassBuilder& b, BloomChain& d) {
-                setupBloomChain(b, d, upsampleComputePipeline, kNumColorMips - 1, std::nullopt);
-            },
-                [](const BloomChain& d, mythril::ComputeCmd& cmd) {
-                    cmd.cmdBindComputePipeline(d.pipeline);
-                    for (int i = kNumColorMips - 1; i > 0; i--) {
-                        const mythril::ResolvedTexture out = cmd.texture(d.mips[i - 1]);
-                        const mythril::Dimensions outdims = out.dimensions;
+            for (uint32_t i = kNumColorMips - 1; i > 0; i--) {
+                graph.addComputePass<BloomStep>(std::format("Upsampling {}", i).c_str(), [&](mythril::ComputePassBuilder& b, BloomStep& d) {
+                    d = { upsampleComputePipeline.handle(), rgOffscreenColorTexs[i], rgOffscreenColorTexs[i - 1], clampSampler, i, filter_radius };
+                    b.dependency(d.in, i == kNumColorMips - 1 ? mythril::TextureAccess::Sampled : mythril::TextureAccess::StorageRead);
+                    b.dependency(d.out, mythril::TextureAccess::StorageReadWrite);
+                },
+                    [](const BloomStep& d, mythril::ComputeCmd& cmd) {
+                        cmd.cmdBindComputePipeline(d.pipeline);
+                        const mythril::ResolvedTexture out = cmd.texture(d.out);
                         const shaders::Upsample::UpsamplePushConstants push{
-                            .inTexture = cmd.texture(d.mips[i]),
+                            .inTexture = cmd.texture(d.in),
                             .outTexture = out,
                             .sampler = d.sampler,
-                            .outSize = { outdims.width, outdims.height },
+                            .outSize = { out.dimensions.width, out.dimensions.height },
                             .filterRadius = d.filterRadius,
                         };
                         cmd.cmdPushConstants(push);
-                        cmd.cmdDispatchThreadGroup(sample::GroupsFor({ outdims.width, outdims.height }, shaders::Upsample::kThreadGroupSize));
-                    }
-                });
+                        cmd.cmdDispatchThreadGroup(sample::GroupsFor({ out.dimensions.width, out.dimensions.height }, shaders::Upsample::kThreadGroupSize));
+                    });
+            }
             struct Adaptation {
                 mythril::ComputePipelineHandle pipeline;
                 mythril::GraphTexture currentLuminance;
