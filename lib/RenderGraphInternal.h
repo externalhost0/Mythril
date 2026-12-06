@@ -118,20 +118,18 @@ namespace mythril {
         };
     }
 
-    inline TransientKey KeyOf(const GraphTextureSpec& spec, const Realization& r) {
-        return {
-            .dimensions = r.dimensions,
-            .type = spec.type,
-            .format = spec.format,
-            .samples = spec.samples,
-            .numMips = spec.numMipLevels,
-            .numLayers = spec.numLayers,
-            .components = spec.components,
-            .usage = r.usage,
-            .storage = r.storage,
-            .concurrent = r.concurrent,
-        };
-    }
+    inline constexpr uint64_t kPoolIdleFrames = 8;
+    struct PooledTexture {
+        GraphTextureSpec spec;
+        Realization realized;
+        Texture texture;
+        uint64_t lastUsedFrame = 0;
+        bool taken = false;
+        // skips debugName and size, realized has the resolved size
+        bool fits(const GraphTextureSpec& s, const Realization& r) const {
+            return realized == r && spec.type == s.type && spec.format == s.format && spec.samples == s.samples && spec.numMipLevels == s.numMipLevels && spec.numLayers == s.numLayers && spec.components == s.components;
+        }
+    };
 
     struct DeclaredTexture {
         GraphTextureSpec spec;

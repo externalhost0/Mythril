@@ -842,18 +842,17 @@ namespace mythril {
             bindAttachment(*pass.depthAttachment);
     }
 
-    TextureHandle TransientPool::acquire(CTX& ctx, const TransientKey& key, const TextureHandle previous, const TextureSpec& spec) {
-        Entry* match = nullptr;
-        for (Entry& e: entries) {
-            if (e.taken || e.key != key)
+    static TextureHandle AcquirePooled(CTX& ctx, std::vector<PooledTexture>& pool, const GraphTextureSpec& spec, const Realization& realized, const TextureHandle previous) {
+        PooledTexture* match = nullptr;
+        for (PooledTexture& e: pool) {
+            if (e.taken || !e.fits(spec, realized))
                 continue;
             match = &e;
             if (e.texture.handle() == previous)
                 break;
         }
-        if (!match) {
-            match = &entries.emplace_back(Entry{ key, ctx.createTexture(spec) });
-        }
+        if (!match)
+            match = &pool.emplace_back(PooledTexture{ spec, realized, ctx.createTexture(ToTextureSpec(spec, realized)) });
         match->taken = true;
         match->lastUsedFrame = ctx.getCurrentFrameNumber();
         return match->texture.handle();
@@ -874,7 +873,8 @@ namespace mythril {
                     useOf(use.texture).add(use.access);
             });
         }
-        _transientPool.beginCompile();
+        for (PooledTexture& e: _transientPool)
+            e.taken = false;
         for (uint32_t id = 0; id < _textures.size(); ++id) {
             auto* declared = std::get_if<DeclaredTexture>(&_textures[id].source);
             if (!declared || !uses[id].has_value())
@@ -882,10 +882,12 @@ namespace mythril {
             Realization wanted = InferRealization(areaOf(rCtx, declared->spec).allocated, *uses[id], confined[id]);
             wanted.concurrent = declared->concurrent;
             ASSERT_MSG(wanted.usage != 0, "Graph texture '{}' is only touched by transfers, nothing samples, stores to or renders into it.", declared->spec.debugName);
-            declared->texture = _transientPool.acquire(rCtx, KeyOf(declared->spec, wanted), declared->texture, ToTextureSpec(declared->spec, wanted));
+            declared->texture = AcquirePooled(rCtx, _transientPool, declared->spec, wanted, declared->texture);
             declared->realized = wanted;
         }
-        _transientPool.evictIdle(rCtx.getCurrentFrameNumber());
+        std::erase_if(_transientPool, [frame = rCtx.getCurrentFrameNumber()](const PooledTexture& e) {
+            return !e.taken && frame - e.lastUsedFrame > kPoolIdleFrames;
+        });
     }
 
 

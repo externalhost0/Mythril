@@ -61,41 +61,7 @@ namespace mythril {
     class ImmediateCommands;
 
 
-    struct TransientKey {
-        Dimensions dimensions{};
-        TextureType type{};
-        VkFormat format{};
-        SampleCount samples{};
-        uint32_t numMips{};
-        uint32_t numLayers{};
-        ComponentMapping components{};
-        TextureUsageBits usage{};
-        StorageType storage{};
-        bool concurrent{};
-        bool operator==(const TransientKey&) const = default;
-    };
-    inline constexpr uint64_t kPoolIdleFrames = 8;
-    struct TransientPool {
-        struct Entry {
-            TransientKey key;
-            Texture texture;
-            uint64_t lastUsedFrame = 0;
-            bool taken = false;
-        };
-        std::vector<Entry> entries;
-
-        void beginCompile() {
-            for (Entry& e: entries)
-                e.taken = false;
-        }
-        TextureHandle acquire(CTX& ctx, const TransientKey& key, TextureHandle previous, const TextureSpec& spec);
-
-        void evictIdle(uint64_t frame) {
-            std::erase_if(entries, [frame](const Entry& e) {
-                return !e.taken && frame - e.lastUsedFrame > kPoolIdleFrames;
-            });
-        }
-    };
+    struct PooledTexture;
 
 
     class PassArena {
@@ -486,7 +452,7 @@ namespace mythril {
         std::vector<uint32_t> _frameEndAcquires;
         std::vector<ExternalUse> _externals;
 
-        TransientPool _transientPool;
+        std::vector<PooledTexture> _transientPool;
         PassArena _arena;
         // only DEBUG builds of the library create it, the layout stays the same whatever the consumer defines
         struct DebugState;
