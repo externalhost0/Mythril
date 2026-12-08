@@ -1829,6 +1829,9 @@ namespace mythril {
             for (size_t q = 0; q < kQueueCount; ++q)
                 stampsQueue[q] = familyOf[q] < familyCount && families[familyOf[q]].timestampValidBits > 0;
         }
+        // MoltenVK splits a view mask with gaps into several Metal passes and keeps the pass index after EndRendering, a timestamp then reads a null subpass
+        const bool staleMultiviewQuirk = rCtx.getPhysicalDeviceProperties12().driverID == VK_DRIVER_ID_MOLTENVK;
+        std::array<bool, kQueueCount> staleMultiview{};
 
         constexpr uint32_t kNone = BatchSlot::kNone;
         const std::array<ImmediateCommands*, kQueueCount> imms{ rCtx._immGraphics.get(), rCtx._immAsyncCompute.get(), rCtx._immAsyncTransfer.get() };
@@ -1897,7 +1900,7 @@ namespace mythril {
             PerformBarrierTransitions(cmd, pass.imageBarriers, pass.bufferBarriers);
             // keep GPU zones per pass, timestamps inside a render pass split Metal encoders on MoltenVK
             MYTH_PROFILER_GPU_ZONE(cmd._ctx, pass.queue, pass.name.c_str(), cmd._wrapper->_cmdBuf);
-            const bool stamps = stampsQueue[q];
+            const bool stamps = stampsQueue[q] && !staleMultiview[q];
             if (stamps) cmd.cmdWriteTimestamp(timestamps, firstQuery + 2 * static_cast<uint32_t>(passIdx));
             // switch color attachment imageViews for Swapchain
             if (presents) {
@@ -1913,7 +1916,10 @@ namespace mythril {
             cmd._graph = this;
             // clear the previous pass's pipeline before begin rendering inspects it
             cmd.resetMemberStateImpl();
-            if (isGraphics) cmd.cmdBeginRenderingEXT(pass.layerCount, pass.viewMask);
+            if (isGraphics) {
+                cmd.cmdBeginRenderingEXT(pass.layerCount, pass.viewMask);
+                staleMultiview[q] = staleMultiviewQuirk && std::popcount(pass.viewMask & ~(pass.viewMask << 1)) > 1;
+            }
             if (pass.type == PassDesc::Type::Transfer)
                 RecordTransferOps(cmd, pass);
 #ifdef DEBUG
@@ -1932,7 +1938,7 @@ namespace mythril {
             reportDepthBlockedMerges(passIdx);
 #endif
             if (isGraphics) cmd.cmdEndRenderingEXT();
-            if (stamps) cmd.cmdWriteTimestamp(timestamps, firstQuery + 2 * static_cast<uint32_t>(passIdx) + 1);
+            if (stamps && !staleMultiview[q]) cmd.cmdWriteTimestamp(timestamps, firstQuery + 2 * static_cast<uint32_t>(passIdx) + 1);
             PerformBarrierTransitions(cmd, pass.exitBarriers, {});
             for (const uint32_t t: pass.releases)
                 recordRelease(cmd, _transfers[t]);
