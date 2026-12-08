@@ -1788,6 +1788,296 @@ namespace mythril {
             buffer.external.reset();
     }
 
+    struct RenderGraph::FrameLanes {
+        static constexpr uint32_t kNone = BatchSlot::kNone;
+        CTX& ctx;
+        std::array<ImmediateCommands*, kQueueCount> imms;
+        std::array<CommandBuffer, kQueueCount> asyncLanes;
+        std::array<CommandBuffer*, kQueueCount> lanes;
+        std::array<uint32_t, kQueueCount> batch{ 0, kNone, kNone };
+        std::array<std::vector<uint64_t>, kQueueCount> signaled;
+        uint64_t frameStartValue = 0;
+
+        FrameLanes(CTX& rCtx, CommandBuffer* main) :
+            ctx(rCtx),
+            imms{ rCtx._immGraphics.get(), rCtx._immAsyncCompute.get(), rCtx._immAsyncTransfer.get() },
+            lanes{ main, nullptr, nullptr } {}
+
+        CommandBuffer& main() const { return *lanes[0]; }
+
+        void wait(const size_t q, const VkSemaphore semaphore, const uint64_t value) const {
+            imms[q]->waitTimeline(semaphore, value, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+        }
+
+        void submit(const size_t q) {
+            CommandBuffer& lane = *lanes[q];
+#ifdef MYTH_ENABLED_TRACY_GPU
+            if (tracy::VkCtx* tracyCtx = ctx._tracyPlugin.getTracyVkCtx(static_cast<QueueAffinity>(q)))
+                TracyVkCollect(tracyCtx, lane._wrapper->_cmdBuf);
+#endif
+            imms[q]->submit(*lane._wrapper);
+            signaled[q].resize(batch[q] + 1, 0);
+            signaled[q][batch[q]] = imms[q]->getTimelineValue();
+            if (q == 0) {
+                lane._wrapper = &imms[0]->acquire();
+                ++batch[0];
+                return;
+            }
+            lanes[q] = nullptr;
+            batch[q] = kNone;
+        }
+
+        void submitFrameStart() {
+            imms[0]->submit(*main()._wrapper);
+            frameStartValue = imms[0]->getTimelineValue();
+            main()._wrapper = &imms[0]->acquire();
+        }
+
+        CommandBuffer& open(const CompiledPass& pass) {
+            const auto q = static_cast<size_t>(pass.queue);
+            for (size_t r = 0; r < kQueueCount; ++r) {
+                if (pass.batchWaits[r] != kNone && lanes[r] && batch[r] == pass.batchWaits[r])
+                    submit(r);
+            }
+            if (lanes[q] && batch[q] != pass.batch)
+                submit(q);
+            if (!lanes[q]) {
+                asyncLanes[q] = CommandBuffer(&ctx, imms[q]->acquire(), pass.queue);
+                lanes[q] = &asyncLanes[q];
+                batch[q] = pass.batch;
+            }
+            ASSERT_PASS(batch[q] == pass.batch, pass, "records into batch {} of its queue, but the queue is on batch {}.", pass.batch, batch[q]);
+            for (size_t r = 0; r < kQueueCount; ++r) {
+                if (pass.batchWaits[r] != kNone)
+                    wait(q, imms[r]->getTimeline(), signaled[r][pass.batchWaits[r]]);
+            }
+            return *lanes[q];
+        }
+
+        void join() {
+            for (size_t r = 1; r < kQueueCount; ++r) {
+                if (lanes[r])
+                    submit(r);
+                if (!signaled[r].empty())
+                    wait(0, imms[r]->getTimeline(), signaled[r].back());
+            }
+        }
+    };
+
+    struct RenderGraph::PassTimestamps {
+        static constexpr uint32_t kNone = UINT32_MAX;
+        const CTX& ctx;
+        QueryPoolHandle pool;
+        uint32_t firstQuery = 0;
+        std::array<bool, kQueueCount> supported{};
+        bool multiviewQuirk = false;
+        std::array<bool, kQueueCount> staleMultiview{};
+        std::array<uint32_t, kQueueCount> deferredEnd{ kNone, kNone, kNone };
+
+        // MoltenVK splits a view mask with gaps into several Metal passes and keeps the pass index after EndRendering, a timestamp then reads a null subpass
+        PassTimestamps(CTX& rCtx, const QueryPoolHandle timestamps, const uint32_t first) :
+            ctx(rCtx),
+            pool(timestamps),
+            firstQuery(first),
+            multiviewQuirk(rCtx.getPhysicalDeviceProperties12().driverID == VK_DRIVER_ID_MOLTENVK) {
+            if (!pool.valid())
+                return;
+            uint32_t familyCount = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(rCtx._vkPhysicalDevice, &familyCount, nullptr);
+            std::vector<VkQueueFamilyProperties> families(familyCount);
+            vkGetPhysicalDeviceQueueFamilyProperties(rCtx._vkPhysicalDevice, &familyCount, families.data());
+            const std::array<uint32_t, kQueueCount> familyOf{ rCtx._graphicsQueueFamilyIndex, rCtx._computeQueueFamilyIndex, rCtx._transferQueueFamilyIndex };
+            for (size_t q = 0; q < kQueueCount; ++q)
+                supported[q] = familyOf[q] < familyCount && families[familyOf[q]].timestampValidBits > 0;
+        }
+
+        bool writable(const size_t q) const { return supported[q] && !staleMultiview[q]; }
+
+        // validation flags a reset of a pool in flight while any query in the range was reset but never written, so reset only what gets written
+        void write(CommandBuffer& cmd, const uint32_t query) const {
+            ctx.resetQueryPool(pool, query, 1);
+            cmd.cmdWriteTimestamp(pool, query);
+        }
+
+        void flushDeferredEnd(CommandBuffer& cmd, const size_t q) {
+            if (deferredEnd[q] == kNone)
+                return;
+            write(cmd, deferredEnd[q]);
+            deferredEnd[q] = kNone;
+        }
+
+        bool begin(CommandBuffer& cmd, const size_t q, const size_t passIdx) {
+            if (!writable(q))
+                return false;
+            flushDeferredEnd(cmd, q);
+            write(cmd, firstQuery + 2 * static_cast<uint32_t>(passIdx));
+            return true;
+        }
+
+        void end(CommandBuffer& cmd, const size_t q, const size_t passIdx, const bool begun) {
+            if (!begun)
+                return;
+            const uint32_t query = firstQuery + 2 * static_cast<uint32_t>(passIdx) + 1;
+            if (!writable(q)) {
+                deferredEnd[q] = query;
+                return;
+            }
+            flushDeferredEnd(cmd, q);
+            write(cmd, query);
+        }
+
+        void noteViewMask(const size_t q, const uint32_t viewMask) {
+            staleMultiview[q] = multiviewQuirk && std::popcount(viewMask & ~(viewMask << 1)) > 1;
+        }
+    };
+
+    void RenderGraph::reserveFrameStaging(CTX& rCtx) const {
+        VkDeviceSize stagedBytes = 0;
+        const auto stage = [&](const size_t bytes) {
+            stagedBytes += vkutil::GetAlignedSize(static_cast<uint32_t>(bytes), StagingDevice::kStagingBufferAlignment);
+        };
+        for (const CompiledPass& pass: _compiledPasses) {
+            for (const TransferOp& op: pass.transferOps) {
+                if (const auto* image = std::get_if<ImageUploadOp>(&op))
+                    stage(image->bytes.size());
+                else if (const auto* upload = std::get_if<UploadOp>(&op); upload && !rCtx.view(upload->dst).isMapped())
+                    stage(upload->bytes.size());
+            }
+        }
+        rCtx._staging->reserveFrameUploads(stagedBytes);
+    }
+
+    void RenderGraph::recordFrameStart(FrameLanes& lanes) {
+        if (_frameStartReleases.empty())
+            return;
+        for (const uint32_t t: _frameStartReleases)
+            recordRelease(lanes.main(), _transfers[t]);
+        lanes.submitFrameStart();
+    }
+
+    static void BindSwapchainViews(CompiledPass& pass, const uint32_t swapIdx) {
+        for (auto& color: pass.colorAttachments) {
+            if (color.isSwapchainImage)
+                color.imageView = color.swapchainImageViews[swapIdx];
+        }
+        if (pass.depthAttachment && pass.depthAttachment->isSwapchainImage)
+            pass.depthAttachment->imageView = pass.depthAttachment->swapchainImageViews[swapIdx];
+    }
+
+    void RenderGraph::recordPassEntry(CommandBuffer& cmd, const FrameLanes& lanes, const CompiledPass& pass) {
+        const auto q = static_cast<size_t>(pass.queue);
+        for (const uint32_t t: pass.acquires) {
+            if (_transfers[t].releasePass == OwnershipTransfer::kFrameStart)
+                lanes.wait(q, lanes.imms[0]->getTimeline(), lanes.frameStartValue);
+            recordAcquire(cmd, _transfers[t]);
+        }
+        for (const uint32_t e: pass.externalEntries)
+            recordExternalEntry(cmd, *lanes.imms[q], _externals[e]);
+        PerformBarrierTransitions(cmd, pass.imageBarriers, pass.bufferBarriers);
+    }
+
+    void RenderGraph::recordPassExit(CommandBuffer& cmd, const FrameLanes& lanes, const CompiledPass& pass) {
+        PerformBarrierTransitions(cmd, pass.exitBarriers, {});
+        for (const uint32_t t: pass.releases)
+            recordRelease(cmd, _transfers[t]);
+        for (const uint32_t e: pass.externalExits)
+            recordExternalExit(cmd, *lanes.imms[static_cast<size_t>(pass.queue)], _externals[e]);
+    }
+
+    void RenderGraph::recordMembers(CommandBuffer& cmd, const CompiledPass& pass, const size_t passIdx) const {
+#ifdef DEBUG
+        _debug->drewFixedFormats = false;
+#endif
+        const bool merged = pass.members.size() > 1;
+        for (size_t i = 0; i < pass.members.size(); ++i) {
+            const PassMember& member = pass.members[i];
+            if (i > 0)
+                cmd.resetMemberStateImpl();
+            cmd._activeMember = &member;
+            if (merged) vkutil::BeginDebugLabel(cmd._wrapper->_cmdBuf, member.name.c_str());
+            member.execute->invoke(*member.execute, cmd);
+            if (merged) vkutil::EndDebugLabel(cmd._wrapper->_cmdBuf);
+#ifdef DEBUG
+            reportObservedUses(pass, member);
+#endif
+        }
+#ifdef DEBUG
+        reportDepthBlockedMerges(passIdx);
+#endif
+    }
+
+    void RenderGraph::recordPass(FrameLanes& lanes, PassTimestamps& stamps, const size_t passIdx, const bool presents) {
+        CompiledPass& pass = _compiledPasses[passIdx];
+        const auto q = static_cast<size_t>(pass.queue);
+        const bool isGraphics = pass.type == PassDesc::Type::Graphics;
+        CommandBuffer& cmd = lanes.open(pass);
+
+        vkutil::BeginDebugLabel(cmd._wrapper->_cmdBuf, pass.name.c_str());
+        recordPassEntry(cmd, lanes, pass);
+        // keep GPU zones per pass, timestamps inside a render pass split Metal encoders on MoltenVK
+        MYTH_PROFILER_GPU_ZONE(cmd._ctx, pass.queue, pass.name.c_str(), cmd._wrapper->_cmdBuf);
+        const bool stamped = stamps.begin(cmd, q, passIdx);
+        if (presents)
+            BindSwapchainViews(pass, lanes.ctx._swapchain->getCurrentImageIndex());
+
+        cmd._activePass = &pass;
+        cmd._graph = this;
+        // clear the previous pass's pipeline before begin rendering inspects it
+        cmd.resetMemberStateImpl();
+        if (isGraphics) {
+            cmd.cmdBeginRenderingEXT(pass.layerCount, pass.viewMask);
+            stamps.noteViewMask(q, pass.viewMask);
+        }
+        if (pass.type == PassDesc::Type::Transfer)
+            RecordTransferOps(cmd, pass);
+        recordMembers(cmd, pass, passIdx);
+        if (isGraphics)
+            cmd.cmdEndRenderingEXT();
+
+        stamps.end(cmd, q, passIdx, stamped);
+        recordPassExit(cmd, lanes, pass);
+        vkutil::EndDebugLabel(cmd._wrapper->_cmdBuf);
+        cmd._graph = nullptr;
+        cmd._activeMember = nullptr;
+    }
+
+    bool RenderGraph::hostReadsMappedBuffers(const CTX& rCtx) const {
+        return std::ranges::any_of(_compiledPasses, [&](const CompiledPass& pass) {
+            return std::ranges::any_of(pass.bufferBarriers, [&](const CompiledBufferBarrier& b) {
+                return (b.dstMask.access & vkutil::kWriteAccess) && rCtx.view(b.handle).isMapped();
+            });
+        });
+    }
+
+    void RenderGraph::recordUnusedExternals(const FrameLanes& lanes) const {
+        for (const ExternalUse& use: _externals) {
+            if (use.first != ExternalUse::kUnused)
+                continue;
+            if (use.access.waitSemaphore)
+                lanes.wait(0, use.access.waitSemaphore, use.access.waitValue);
+            if (use.access.signalSemaphore)
+                lanes.imms[0]->signalSemaphore(use.access.signalSemaphore, use.access.signalValue);
+        }
+    }
+
+    void RenderGraph::recordFrameEnd(FrameLanes& lanes) {
+        // main's last batch waits on every async queue so staging, deferred tasks and pacing see one handle
+        lanes.join();
+        for (const uint32_t t: _frameEndAcquires)
+            recordAcquire(lanes.main(), _transfers[t]);
+        // the timeline wait does not make GPU writes visible to the host, a mapped buffer read after the frame needs this
+        if (hostReadsMappedBuffers(lanes.ctx)) {
+            constexpr StageAccess kGpuWrites = { .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .access = VK_ACCESS_2_MEMORY_WRITE_BIT };
+            constexpr StageAccess kHostRead = { .stage = VK_PIPELINE_STAGE_2_HOST_BIT, .access = VK_ACCESS_2_HOST_READ_BIT };
+            vkutil::MemoryBarrier2(lanes.main()._wrapper->_cmdBuf, kGpuWrites, kHostRead);
+        }
+        recordUnusedExternals(lanes);
+#ifdef DEBUG
+        _debug->lastRecordFindings = std::move(_debug->recordFindings);
+        _debug->recordFindings.clear();
+#endif
+    }
+
     SubmitHandle RenderGraph::execute(const QueryPoolHandle timestamps, const uint32_t firstQuery) {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_RENDERGRAPH);
         CTX& rCtx = *_pCtx;
@@ -1802,189 +2092,15 @@ namespace mythril {
         // out of date, the swapchain is marked dirty and this frame is dropped
         if (!acquired)
             return rCtx._immGraphics->getLastSubmitHandle();
-        {
-            VkDeviceSize stagedBytes = 0;
-            const auto stage = [&](const size_t bytes) {
-                stagedBytes += vkutil::GetAlignedSize(static_cast<uint32_t>(bytes), StagingDevice::kStagingBufferAlignment);
-            };
-            for (const CompiledPass& pass: _compiledPasses) {
-                for (const TransferOp& op: pass.transferOps) {
-                    if (const auto* image = std::get_if<ImageUploadOp>(&op))
-                        stage(image->bytes.size());
-                    else if (const auto* upload = std::get_if<UploadOp>(&op); upload && !rCtx.view(upload->dst).isMapped())
-                        stage(upload->bytes.size());
-                }
-            }
-            rCtx._staging->reserveFrameUploads(stagedBytes);
-        }
 
-        std::array<bool, kQueueCount> stampsQueue{};
-        if (timestamps.valid()) {
-            rCtx.resetQueryPool(timestamps, firstQuery, static_cast<uint32_t>(2 * _compiledPasses.size()));
-            uint32_t familyCount = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(rCtx._vkPhysicalDevice, &familyCount, nullptr);
-            std::vector<VkQueueFamilyProperties> families(familyCount);
-            vkGetPhysicalDeviceQueueFamilyProperties(rCtx._vkPhysicalDevice, &familyCount, families.data());
-            const std::array<uint32_t, kQueueCount> familyOf{ rCtx._graphicsQueueFamilyIndex, rCtx._computeQueueFamilyIndex, rCtx._transferQueueFamilyIndex };
-            for (size_t q = 0; q < kQueueCount; ++q)
-                stampsQueue[q] = familyOf[q] < familyCount && families[familyOf[q]].timestampValidBits > 0;
-        }
-        // MoltenVK splits a view mask with gaps into several Metal passes and keeps the pass index after EndRendering, a timestamp then reads a null subpass
-        const bool staleMultiviewQuirk = rCtx.getPhysicalDeviceProperties12().driverID == VK_DRIVER_ID_MOLTENVK;
-        std::array<bool, kQueueCount> staleMultiview{};
-
-        constexpr uint32_t kNone = BatchSlot::kNone;
-        const std::array<ImmediateCommands*, kQueueCount> imms{ rCtx._immGraphics.get(), rCtx._immAsyncCompute.get(), rCtx._immAsyncTransfer.get() };
+        reserveFrameStaging(rCtx);
+        PassTimestamps stamps(rCtx, timestamps, firstQuery);
         // main records into the CTX's command buffer, pipeline creation reads its active pass
-        std::array<CommandBuffer, kQueueCount> asyncLanes;
-        std::array<CommandBuffer*, kQueueCount> lanes{ acquired, nullptr, nullptr };
-        std::array<uint32_t, kQueueCount> laneBatch{ 0, kNone, kNone };
-        std::array<std::vector<uint64_t>, kQueueCount> signaled;
-        const auto submitLane = [&](const size_t q) {
-            CommandBuffer& lane = *lanes[q];
-#ifdef MYTH_ENABLED_TRACY_GPU
-            if (tracy::VkCtx* tracyCtx = rCtx._tracyPlugin.getTracyVkCtx(static_cast<QueueAffinity>(q)))
-                TracyVkCollect(tracyCtx, lane._wrapper->_cmdBuf);
-#endif
-            imms[q]->submit(*lane._wrapper);
-            signaled[q].resize(laneBatch[q] + 1, 0);
-            signaled[q][laneBatch[q]] = imms[q]->getTimelineValue();
-            if (q == 0) {
-                lane._wrapper = &imms[0]->acquire();
-                ++laneBatch[0];
-                return;
-            }
-            lanes[q] = nullptr;
-            laneBatch[q] = kNone;
-        };
-        // images the graphics family owns from before the frame go out in their own submit, so async work does not wait on main's first batch
-        uint64_t frameStartValue = 0;
-        if (!_frameStartReleases.empty()) {
-            for (const uint32_t t: _frameStartReleases)
-                recordRelease(*lanes[0], _transfers[t]);
-            imms[0]->submit(*lanes[0]->_wrapper);
-            frameStartValue = imms[0]->getTimelineValue();
-            lanes[0]->_wrapper = &imms[0]->acquire();
-        }
-
-        for (size_t passIdx = 0; passIdx < _compiledPasses.size(); ++passIdx) {
-            CompiledPass& pass = _compiledPasses[passIdx];
-            const auto q = static_cast<size_t>(pass.queue);
-            for (size_t r = 0; r < kQueueCount; ++r) {
-                if (pass.batchWaits[r] != kNone && lanes[r] && laneBatch[r] == pass.batchWaits[r])
-                    submitLane(r);
-            }
-            if (lanes[q] && laneBatch[q] != pass.batch)
-                submitLane(q);
-            if (!lanes[q]) {
-                asyncLanes[q] = CommandBuffer(&rCtx, imms[q]->acquire(), pass.queue);
-                lanes[q] = &asyncLanes[q];
-                laneBatch[q] = pass.batch;
-            }
-            ASSERT_PASS(laneBatch[q] == pass.batch, pass, "records into batch {} of its queue, but the queue is on batch {}.", pass.batch, laneBatch[q]);
-            for (size_t r = 0; r < kQueueCount; ++r) {
-                // ALL_COMMANDS so any barrier after the wait chains with it, whatever its source stage
-                if (pass.batchWaits[r] != kNone)
-                    imms[q]->waitTimeline(imms[r]->getTimeline(), signaled[r][pass.batchWaits[r]], VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
-            }
-            CommandBuffer& cmd = *lanes[q];
-            for (const uint32_t t: pass.acquires) {
-                if (_transfers[t].releasePass == OwnershipTransfer::kFrameStart)
-                    imms[q]->waitTimeline(imms[0]->getTimeline(), frameStartValue, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
-                recordAcquire(cmd, _transfers[t]);
-            }
-            for (const uint32_t e: pass.externalEntries)
-                recordExternalEntry(cmd, *imms[q], _externals[e]);
-            const bool isGraphics = pass.type == PassDesc::Type::Graphics;
-            // perform batched vkCmdPipelineBarrier
-            PerformBarrierTransitions(cmd, pass.imageBarriers, pass.bufferBarriers);
-            // keep GPU zones per pass, timestamps inside a render pass split Metal encoders on MoltenVK
-            MYTH_PROFILER_GPU_ZONE(cmd._ctx, pass.queue, pass.name.c_str(), cmd._wrapper->_cmdBuf);
-            const bool stamps = stampsQueue[q] && !staleMultiview[q];
-            if (stamps) cmd.cmdWriteTimestamp(timestamps, firstQuery + 2 * static_cast<uint32_t>(passIdx));
-            // switch color attachment imageViews for Swapchain
-            if (presents) {
-                const uint32_t swapIdx = cmd._ctx->_swapchain->getCurrentImageIndex();
-                for (auto& color: pass.colorAttachments) {
-                    if (color.isSwapchainImage)
-                        color.imageView = color.swapchainImageViews[swapIdx];
-                }
-                if (pass.depthAttachment && pass.depthAttachment->isSwapchainImage)
-                    pass.depthAttachment->imageView = pass.depthAttachment->swapchainImageViews[swapIdx];
-            }
-            cmd._activePass = &pass;
-            cmd._graph = this;
-            // clear the previous pass's pipeline before begin rendering inspects it
-            cmd.resetMemberStateImpl();
-            if (isGraphics) {
-                cmd.cmdBeginRenderingEXT(pass.layerCount, pass.viewMask);
-                staleMultiview[q] = staleMultiviewQuirk && std::popcount(pass.viewMask & ~(pass.viewMask << 1)) > 1;
-            }
-            if (pass.type == PassDesc::Type::Transfer)
-                RecordTransferOps(cmd, pass);
-#ifdef DEBUG
-            _debug->drewFixedFormats = false;
-#endif
-            for (size_t i = 0; i < pass.members.size(); ++i) {
-                if (i > 0)
-                    cmd.resetMemberStateImpl();
-                cmd._activeMember = &pass.members[i];
-                pass.members[i].execute->invoke(*pass.members[i].execute, cmd);
-#ifdef DEBUG
-                reportObservedUses(pass, pass.members[i]);
-#endif
-            }
-#ifdef DEBUG
-            reportDepthBlockedMerges(passIdx);
-#endif
-            if (isGraphics) cmd.cmdEndRenderingEXT();
-            if (stamps && !staleMultiview[q]) cmd.cmdWriteTimestamp(timestamps, firstQuery + 2 * static_cast<uint32_t>(passIdx) + 1);
-            PerformBarrierTransitions(cmd, pass.exitBarriers, {});
-            for (const uint32_t t: pass.releases)
-                recordRelease(cmd, _transfers[t]);
-            for (const uint32_t e: pass.externalExits)
-                recordExternalExit(cmd, *imms[q], _externals[e]);
-            cmd._graph = nullptr;
-            cmd._activeMember = nullptr;
-        }
-        // the join, main's last batch waits on every async queue so staging, deferred tasks and pacing see one handle
-        for (size_t r = 1; r < kQueueCount; ++r) {
-            if (lanes[r])
-                submitLane(r);
-            if (!signaled[r].empty())
-                imms[0]->waitTimeline(imms[r]->getTimeline(), signaled[r].back(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
-        }
-        for (const uint32_t t: _frameEndAcquires)
-            recordAcquire(*lanes[0], _transfers[t]);
-        // the timeline wait does not make GPU writes visible to the host, a mapped buffer read after the frame needs this
-        const bool hostReads = std::ranges::any_of(_compiledPasses, [&](const CompiledPass& pass) {
-            return std::ranges::any_of(pass.bufferBarriers, [&](const CompiledBufferBarrier& b) {
-                return (b.dstMask.access & vkutil::kWriteAccess) && rCtx.view(b.handle).isMapped();
-            });
-        });
-        if (hostReads) {
-            constexpr StageAccess kGpuWrites = {
-                .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                .access = VK_ACCESS_2_MEMORY_WRITE_BIT,
-            };
-            constexpr StageAccess kHostRead = {
-                .stage = VK_PIPELINE_STAGE_2_HOST_BIT,
-                .access = VK_ACCESS_2_HOST_READ_BIT,
-            };
-            vkutil::MemoryBarrier2(lanes[0]->_wrapper->_cmdBuf, kGpuWrites, kHostRead);
-        }
-        for (const ExternalUse& use: _externals) {
-            if (use.first != ExternalUse::kUnused)
-                continue;
-            if (use.access.waitSemaphore)
-                imms[0]->waitTimeline(use.access.waitSemaphore, use.access.waitValue, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
-            if (use.access.signalSemaphore)
-                imms[0]->signalSemaphore(use.access.signalSemaphore, use.access.signalValue);
-        }
-#ifdef DEBUG
-        _debug->lastRecordFindings = std::move(_debug->recordFindings);
-        _debug->recordFindings.clear();
-#endif
-        return rCtx.submitCommand(*lanes[0], presents);
+        FrameLanes lanes(rCtx, acquired);
+        recordFrameStart(lanes);
+        for (size_t passIdx = 0; passIdx < _compiledPasses.size(); ++passIdx)
+            recordPass(lanes, stamps, passIdx, presents);
+        recordFrameEnd(lanes);
+        return rCtx.submitCommand(lanes.main(), presents);
     }
 } // namespace mythril

@@ -18,8 +18,12 @@ namespace mythril::vkutil {
 
 #ifdef DEBUG
     void SetObjectDebugName(VkDevice device, VkObjectType objectType, uint64_t handle, const char* name);
+    void BeginDebugLabel(VkCommandBuffer cmd, const char* name);
+    void EndDebugLabel(VkCommandBuffer cmd);
 #else
     inline void SetObjectDebugName(VkDevice, VkObjectType, uint64_t, const char*) {}
+    inline void BeginDebugLabel(VkCommandBuffer, const char*) {}
+    inline void EndDebugLabel(VkCommandBuffer) {}
 #endif
     uint32_t GetTextureBytesPerPlane(uint32_t width, uint32_t height, VkFormat format, uint32_t plane);
     uint32_t GetTextureBytesPerLayer(uint32_t width, uint32_t height, VkFormat format, uint32_t level);

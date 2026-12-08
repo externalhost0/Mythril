@@ -260,6 +260,7 @@ namespace mythril {
             bool requestConcurrent = false);
 
         void recordAccelerationStructureBuild(VkCommandBuffer cmd, const detail::AllocatedAccelerationStructure& structure, bool update) const;
+        void writeEveryQuery(VkQueryPool pool, uint32_t count);
 
 
         void checkAndUpdateBindlessDescriptorSetImpl();

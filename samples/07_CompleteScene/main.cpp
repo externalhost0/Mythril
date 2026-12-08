@@ -851,10 +851,7 @@ int main() {
         constexpr float kMODELSCALE = 0.05f;
         constexpr float kReverseZFarDepth = 0.f;
         GpuTimeline gpuTimeline{
-            .pool = ctx->createQueryPool({
-                .count = GpuTimeline::kSlots * 2 * GpuTimeline::kMaxGroups,
-                .debugName = "GPU Timeline Queries",
-            }),
+            .pool = CreateGpuTimelinePool(*ctx),
         };
         const mythril::GraphTexture rgShadowMap = graph.createTexture({
             .size = mythril::Dimensions{ shadow_map_size, shadow_map_size },

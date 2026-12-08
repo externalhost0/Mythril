@@ -49,3 +49,12 @@ traces/
 .claude/
 .audit/
 .assets/
+Makefile
+# local Metal capture workflow
+tools/kk_capture_layer.cpp
+tools/kk_env.sh
+tools/metal.sh
+tools/trace.sh
+tools/trace_report.py
+tools/xctrace_table.py
+tools/metal_repro.swift

@@ -1159,7 +1159,16 @@ namespace mythril {
         obj._count = spec.count;
         obj._validBitsMask = validBits >= 64 ? ~0ull : (1ull << validBits) - 1;
         vkutil::SetObjectDebugName(_vkDevice, VK_OBJECT_TYPE_QUERY_POOL, reinterpret_cast<uint64_t>(obj._vkQueryPool), spec.debugName);
+        writeEveryQuery(obj._vkQueryPool, spec.count);
         return { this, _queryPoolPool.create(std::move(obj)) };
+    }
+    // a query that is never written stays readable, and validation flags a host reset of a pool in flight while any query in the range is reset but unwritten
+    void CTX::writeEveryQuery(const VkQueryPool pool, const uint32_t count) {
+        vkResetQueryPool(_vkDevice, pool, 0, count);
+        const detail::CommandBufferWrapper& wrapper = _immGraphics->acquire();
+        for (uint32_t i = 0; i < count; ++i)
+            vkCmdWriteTimestamp2(wrapper._cmdBuf, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, i);
+        _immGraphics->wait(_immGraphics->submit(wrapper));
     }
     void CTX::resetQueryPool(QueryPoolHandle handle, uint32_t first, uint32_t count) const {
         const AllocatedQueryPool& pool = view(handle);

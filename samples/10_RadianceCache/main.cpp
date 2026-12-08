@@ -840,10 +840,7 @@ int main() {
         };
 
         GpuTimeline gpuTimeline{
-            .pool = ctx->createQueryPool({
-                .count = GpuTimeline::kSlots * 2 * GpuTimeline::kMaxGroups,
-                .debugName = "GPU Timeline Queries",
-            }),
+            .pool = CreateGpuTimelinePool(*ctx),
         };
         auto lastTime = std::chrono::steady_clock::now();
         bool quit = false;

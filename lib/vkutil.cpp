@@ -307,6 +307,22 @@ namespace mythril::vkutil {
         };
         vkSetDebugUtilsObjectNameEXT(device, &ni);
     }
+    // debug utils is optional, volk leaves these null when the instance lacks it
+    void BeginDebugLabel(VkCommandBuffer cmd, const char* name) {
+        if (!vkCmdBeginDebugUtilsLabelEXT)
+            return;
+        const VkDebugUtilsLabelEXT label = {
+            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+            .pNext = nullptr,
+            .pLabelName = name,
+            .color = {},
+        };
+        vkCmdBeginDebugUtilsLabelEXT(cmd, &label);
+    }
+    void EndDebugLabel(VkCommandBuffer cmd) {
+        if (vkCmdEndDebugUtilsLabelEXT)
+            vkCmdEndDebugUtilsLabelEXT(cmd);
+    }
 #endif
 
 

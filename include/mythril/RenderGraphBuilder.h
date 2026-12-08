@@ -325,7 +325,7 @@ namespace mythril {
         void compile();
 
         // records, submits, and presents the frame, acquire and present only happen when a surviving pass uses backBuffer()
-        // a valid timestamps pool gets a begin/end pair per merge group at firstQuery + 2 * mergeGroup, host reset after acquire
+        // a valid timestamps pool gets a begin/end pair per merge group at firstQuery + 2 * mergeGroup, each query host reset just before it is written
         SubmitHandle execute(QueryPoolHandle timestamps = {}, uint32_t firstQuery = 0);
 
         void reset();
@@ -421,6 +421,17 @@ namespace mythril {
         void recordExternalExit(CommandBuffer& cmd, ImmediateCommands& imm, const ExternalUse& use) const;
         void recordRelease(CommandBuffer& cmd, OwnershipTransfer& transfer);
         void recordAcquire(CommandBuffer& cmd, const OwnershipTransfer& transfer);
+        struct FrameLanes;
+        struct PassTimestamps;
+        void reserveFrameStaging(CTX& rCtx) const;
+        void recordFrameStart(FrameLanes& lanes);
+        void recordPass(FrameLanes& lanes, PassTimestamps& stamps, size_t passIdx, bool presents);
+        void recordPassEntry(CommandBuffer& cmd, const FrameLanes& lanes, const CompiledPass& pass);
+        void recordMembers(CommandBuffer& cmd, const CompiledPass& pass, size_t passIdx) const;
+        void recordPassExit(CommandBuffer& cmd, const FrameLanes& lanes, const CompiledPass& pass);
+        void recordFrameEnd(FrameLanes& lanes);
+        bool hostReadsMappedBuffers(const CTX& rCtx) const;
+        void recordUnusedExternals(const FrameLanes& lanes) const;
         void planPassResources(const CTX& rCtx, const PassDesc& passDesc, CompiledPass& outPass) const;
         void planAttachments(const CTX& rCtx, const PassDesc& pass_desc, CompiledPass& outPass) const;
         void bindPass(CTX& rCtx, CompiledPass& pass) const;

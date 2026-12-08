@@ -4,6 +4,7 @@
 #include <array>
 #include <cfloat>
 #include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -56,6 +57,7 @@ struct GpuTimeline {
 
     // call between compile and execute, it reads the slot this frame is about to overwrite
     void collect(const mythril::CTX& ctx, std::span<const mythril::ScheduledPass> schedule) {
+        if (!pool.valid()) return;
         std::vector<Block> groups;
         for (const mythril::ScheduledPass& pass: schedules[slot()]) {
             if (pass.culled) continue;
@@ -114,6 +116,15 @@ struct GpuTimeline {
     }
     void advance() { ++frame; }
 };
+
+// Metal capture rejects the Metal 4 counter heaps that back timestamp pools on KosmicKrisp
+inline mythril::QueryPool CreateGpuTimelinePool(mythril::CTX& ctx) {
+    if (std::getenv("MTL_CAPTURE_ENABLED")) return {};
+    return ctx.createQueryPool({
+        .count = GpuTimeline::kSlots * 2 * GpuTimeline::kMaxGroups,
+        .debugName = "GPU Timeline Queries",
+    });
+}
 
 inline void DrawGpuTimeline(GpuTimeline& timeline) {
     ImGui::SetNextWindowSize({ 1400, 560 }, ImGuiCond_FirstUseEver);
