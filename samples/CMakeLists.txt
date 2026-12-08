@@ -151,7 +151,7 @@ set(_sample_args_07_CompleteScene              FILE_NAMESPACES LIBS glm fastgltf
 set(_sample_args_08_RayTracing                 LIBS glm fastgltf imgui_sdl3_backend
         SHADERS raytrace.slang Wind.slang Leaves.slang InstanceBounds.slang BoundsLines.slang MODULES Scene.slang)
 set(_sample_args_09_Skinning                   LIBS glm fastgltf imguizmo imgui_sdl3_backend UNTYPED_SHADERS Skinning.slang)
-set(_sample_args_10_RadianceCache              LIBS glm fastgltf stb_image SHADERS Scene.slang ASSETS bistro)
+set(_sample_args_10_RadianceCache              LIBS glm fastgltf stb_image imgui_sdl3_backend SHADERS Scene.slang Shadow.slang Tonemap.slang Histogram.slang Exposure.slang Sky.slang LocalGrid.slang LocalBlur.slang MODULES Shared.slang ASSETS bistro)
 
 foreach(sample IN LISTS MYTH_SAMPLES_TO_BUILD)
     ADD_SAMPLE(${sample} ${_sample_args_${sample}})

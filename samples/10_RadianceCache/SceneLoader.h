@@ -7,6 +7,7 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -42,6 +43,10 @@ inline mythril::SampledTextureSlot& TextureSlotOf(shaders::Material& material, c
 
 constexpr int32_t kNoImage = -1;
 
+enum class LightCategory { Sun,
+    Point,
+    Emissive };
+
 struct TextureRequest {
     size_t imageIndex = 0;
     std::filesystem::path path;
@@ -58,8 +63,11 @@ struct LoadedScene {
     std::vector<VkDrawIndexedIndirectCommand> commands;
     uint32_t opaqueCommandCount = 0;
     std::vector<TextureRequest> textures;
-    glm::vec3 cameraPosition{ 0.f };
-    glm::vec3 cameraForward{ 0.f, 0.f, -1.f };
+    std::optional<shaders::DirectionalLight> sun;
+    std::vector<shaders::PointLight> pointLights;
+    uint32_t emissiveDrawCount = 0;
+    glm::vec3 startingCameraPosition{ 0.f };
+    glm::vec3 startingCameraForward{ 0.f, 0.f, -1.f };
 };
 
 struct DecodedImage {
@@ -206,6 +214,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
     std::vector<VkFormat> imageFormats(gltf.images.size(), VK_FORMAT_UNDEFINED);
     std::vector<bool> needsBlendPass(gltf.materials.size());
     std::vector<bool> culled(gltf.materials.size());
+    std::vector<bool> emits(gltf.materials.size());
     for (size_t i = 0; i < gltf.materials.size(); i++) {
         const fastgltf::Material& m = gltf.materials[i];
         shaders::Material material{
@@ -241,6 +250,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
         use(m.normalTexture, MaterialTexture::Normal, VK_FORMAT_R8G8B8A8_UNORM);
         use(m.emissiveTexture, MaterialTexture::Emissive, VK_FORMAT_R8G8B8A8_SRGB);
 
+        emits[i] = material.emissiveFactor != glm::vec3(0.f);
         needsBlendPass[i] = m.alphaMode == fastgltf::AlphaMode::Blend || m.transmission;
         culled[i] = m.alphaMode == fastgltf::AlphaMode::Opaque && !m.doubleSided;
         scene.materials.push_back(material);
@@ -309,13 +319,25 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
         glm::mat4 model;
         std::memcpy(&model, matrix.data(), sizeof(model));
         if (node.cameraIndex) {
-            scene.cameraPosition = glm::vec3(model[3]);
-            scene.cameraForward = glm::normalize(glm::vec3(model * glm::vec4(0.f, 0.f, -1.f, 0.f)));
+            scene.startingCameraPosition = glm::vec3(model[3]);
+            scene.startingCameraForward = glm::normalize(glm::vec3(model * glm::vec4(0.f, 0.f, -1.f, 0.f)));
+        }
+        if (node.lightIndex) {
+            const fastgltf::Light& l = gltf.lights[*node.lightIndex];
+            const glm::vec3 color = glm::vec3(l.color.x(), l.color.y(), l.color.z()) * static_cast<float>(l.intensity);
+            if (l.type == fastgltf::LightType::Point) {
+                const float range = static_cast<float>(l.range.value_or(0.f));
+                scene.pointLights.push_back({ .position = glm::vec3(model[3]), .invRangeSq = range > 0.f ? 1.f / (range * range) : 0.f, .color = color });
+            } else if (l.type == fastgltf::LightType::Directional) {
+                SAMPLE_ASSERT_MSG(!scene.sun, "You have multiple directional lights which isnt allowed.");
+                scene.sun = shaders::DirectionalLight{ .direction = glm::normalize(glm::vec3(model * glm::vec4(0.f, 0.f, 1.f, 0.f))), .color = color };
+            }
         }
         if (!node.meshIndex) return;
         const glm::mat4 normalMatrix = glm::transpose(glm::inverse(model));
         for (const Primitive& p: meshes[*node.meshIndex]) {
             if (needsBlendPass[p.materialIndex]) continue;
+            if (emits[p.materialIndex]) scene.emissiveDrawCount++;
             const VkDrawIndexedIndirectCommand command{
                 .indexCount = p.indexCount,
                 .instanceCount = 1,
