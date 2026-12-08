@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 #include "glm/glm.hpp"
 
@@ -35,6 +36,8 @@
 #include "../FlyCamera.h"
 #include "../GpuTimeline.h"
 
+// VK_DRIVER_FILES=$HOME/Projects/Company/kosmickrisp/install/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json
+
 constexpr uint32_t kLocalGridMaxCells = 128;
 
 struct LocalGridLayout {
@@ -54,7 +57,6 @@ static glm::mat4 FitCascade(const std::array<glm::vec3, 8>& corners, const glm::
     }
     center /= static_cast<float>(corners.size());
 
-    // a sphere around the slice keeps the box the same size while the camera turns
     float radius = 0.f;
     for (const glm::vec3& c: corners) {
         radius = std::max(radius, glm::distance(c, center));
@@ -76,7 +78,7 @@ static glm::mat4 FitCascade(const std::array<glm::vec3, 8>& corners, const glm::
 
 struct CascadeSettings {
     float distance = 60.f;
-    // 0 spaces  uniformly, 1 logarithmically
+    // 0 spaces uniformly, 1 logarithmically
     float splitLambda = 0.75f;
     float overlap = 0.1f;
 };
@@ -137,6 +139,7 @@ int main() {
                     .width = initialWindowSize.width,
                     .height = initialWindowSize.height,
                     .format = VK_FORMAT_B8G8R8A8_UNORM,
+                    .presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR,
                 })
                 .with_ImGui({
                     .windowInitFunction = [sdlWindow] {
@@ -377,8 +380,13 @@ int main() {
             m.glossinessFactor = 1.f;
         }
         // but all the loaded data into some buffers
-        TextureStreamer streamer(std::move(bistro.textures));
+        std::vector<TextureRequest> textureRequests = std::move(bistro.textures);
+        std::optional<TextureStreamer> streamer;
+        std::chrono::steady_clock::time_point streamStart;
         const mythril::GraphBuffer rgVertices = graph.createBuffer({ .initialData = bistro.vertices, .debugName = "Bistro Vertices" });
+        std::vector<mythril::GPU::float3> positions(bistro.vertices.size());
+        std::ranges::transform(bistro.vertices, positions.begin(), &shaders::Vertex::position);
+        const mythril::GraphBuffer rgPositions = graph.createBuffer({ .initialData = positions, .debugName = "Bistro Positions" });
         const mythril::GraphBuffer rgIndices = graph.createBuffer({ .initialData = bistro.indices, .debugName = "Bistro Indices" });
         const mythril::GraphBuffer rgDraws = graph.createBuffer({ .initialData = bistro.draws, .debugName = "Bistro Draws" });
         const mythril::GraphBuffer rgMaterials = graph.createBuffer({ .initialData = materials, .debugName = "Bistro Materials" });
@@ -401,13 +409,13 @@ int main() {
         // metered range in log2 nits, wide enough for a moonless night and the sun's disc
         constexpr float kHistogramMinLog2 = -10.f;
         constexpr float kHistogramLog2Range = 32.f;
-        const std::array<uint32_t, shaders::Histogram::kBinCount> zeroBins{};
+        constexpr std::array<uint32_t, shaders::Histogram::kBinCount> zeroBins{};
         const mythril::GraphBuffer rgHistogram = graph.createBuffer({ .initialData = zeroBins, .debugName = "Luminance Histogram" });
         // starts at sunny 16 so the first frames do not overflow fp16 before the meter catches up
         constexpr float kInitialExposure = 1.f / (1.2f * 32768.f);
-        const shaders::ExposureState initialExposure{ .exposure = kInitialExposure, .preExposure = kInitialExposure };
+        constexpr shaders::ExposureState initialExposure{ .exposure = kInitialExposure, .preExposure = kInitialExposure };
         const mythril::GraphBuffer rgExposure = graph.createBuffer({ .initialData = initialExposure, .debugName = "Exposure" });
-        constexpr size_t kLocalGridBytes = size_t(kLocalGridMaxCells) * kLocalGridMaxCells * shaders::Shared::kLocalSliceCount * sizeof(glm::vec2);
+        constexpr size_t kLocalGridBytes = static_cast<size_t>(kLocalGridMaxCells) * kLocalGridMaxCells * shaders::Shared::kLocalSliceCount * sizeof(glm::vec2);
         const mythril::GraphBuffer rgLocalGrid = graph.createBuffer({ .size = kLocalGridBytes, .debugName = "Local Exposure Grid" });
         const mythril::GraphBuffer rgLocalGridBlurred = graph.createBuffer({ .size = kLocalGridBytes, .debugName = "Local Exposure Grid Blurred" });
 
@@ -463,7 +471,7 @@ int main() {
             ImGui::Checkbox("Cache far cascades", &cacheFarCascades);
             bool showCascades = debugView == shaders::Scene::kDebugViewCascade;
             if (ImGui::Checkbox("Show cascades", &showCascades))
-                debugView = showCascades ? shaders::Scene::kDebugViewCascade : shaders::Scene::kDebugViewLit;
+                debugView = showCascades ? (int)shaders::Scene::kDebugViewCascade : (int)shaders::Scene::kDebugViewLit;
             ImGui::Checkbox("Show cascade layers", &showCascadeLayers);
             if (showCascadeLayers) {
                 for (uint32_t i = 0; i < cascadeLayerViews.size(); i++) {
@@ -500,7 +508,7 @@ int main() {
         constexpr size_t kStreamTopMipBytesPerFrame = 32ull << 20;
         std::vector<StreamedImage> arrived;
         const auto streamTextures = [&] {
-            for (DecodedImage& image: streamer.take(kStreamTopMipBytesPerFrame)) {
+            for (DecodedImage& image: streamer->take(kStreamTopMipBytesPerFrame)) {
                 const mythril::GraphTexture texture = graph.createPersistentTexture({
                     .dimension = { image.width, image.height },
                     .format = image.format,
@@ -532,7 +540,7 @@ int main() {
                 });
             lightsChanged = false;
 
-            const uint32_t cascadeSchedule = cacheFarCascades && !cascadesDirty ? 1 + ctx->getCurrentFrameNumber() % 2 : 0;
+            const uint32_t cascadeSchedule = (cacheFarCascades && !cascadesDirty) ? (1 + ctx->getCurrentFrameNumber() % 2) : 0;
             const uint32_t cascadeMask = kCascadeMasks[cascadeSchedule];
             cascadesDirty = false;
             // a layer that is not rendered this frame keeps the matrix it was rendered with
@@ -554,7 +562,7 @@ int main() {
                 });
                 b.multiview(shaders::Shared::kCascadeCount, cascadeMask);
                 b.dependency(rgCascades, mythril::BufferAccess::ShaderRead);
-                b.dependency(rgVertices, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgPositions, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgDraws, mythril::BufferAccess::ShaderRead);
                 b.dependency(rgIndices, mythril::BufferAccess::IndexRead);
                 b.dependency(rgCommands, mythril::BufferAccess::IndirectRead);
@@ -565,7 +573,7 @@ int main() {
                     .opaqueCount = opaqueCount,
                     .push = {
                         .cascades = b.gpuAddress(rgCascades),
-                        .vertices = b.gpuAddress(rgVertices),
+                        .positions = b.gpuAddress(rgPositions),
                         .draws = b.gpuAddress(rgDraws),
                     },
                 };
@@ -869,10 +877,16 @@ int main() {
             drawLightingWindow();
             drawShadowWindow();
 
-            const bool streaming = !streamer.done();
-            streamTextures();
-            if (streaming && streamer.done())
-                std::printf("streamed %zu textures in %.1fs\n", streamer.total(), std::chrono::duration<float>(std::chrono::steady_clock::now() - loadStart).count());
+            if (texturesEnabled && !streamer) {
+                streamer.emplace(std::move(textureRequests));
+                streamStart = std::chrono::steady_clock::now();
+            }
+            if (streamer) {
+                const bool streaming = !streamer->done();
+                streamTextures();
+                if (streaming && streamer->done())
+                    std::printf("streamed %zu textures in %.1fs\n", streamer->total(), std::chrono::duration<float>(std::chrono::steady_clock::now() - streamStart).count());
+            }
 
             DrawGpuTimeline(gpuTimeline);
 
@@ -888,7 +902,7 @@ int main() {
             gpuTimeline.recordCpu(deltaTime * 1000.0, Ms(executeStart - recordStart).count(), Ms(executeEnd - executeStart).count());
             gpuTimeline.advance();
             for (StreamedImage& s: arrived)
-                streamer.recycle(std::move(s.image.pixels));
+                streamer->recycle(std::move(s.image.pixels));
             arrived.clear();
         }
     }

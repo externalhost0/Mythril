@@ -10,7 +10,7 @@ struct ShadowV2F {
 }
 struct ShadowPushConstant {
     Ptr<Cascades> cascades;
-    Ptr<Vertex> vertices;
+    Ptr<float3> positions; // we dont need any other attributes that Vertex provides
     Ptr<DrawData> draws;
 }
 
@@ -20,10 +20,9 @@ ShadowPushConstant push;
 // multiview renders one cascade per view into the matching array layer
 [shader("vertex")]
 ShadowV2F vs_main(ShadowVSInput input) {
-    const Vertex v = push.vertices[input.VertexID];
     const DrawData draw = push.draws[input.InstanceID];
     ShadowV2F output;
-    output.ClipPos = mul(push.cascades[0].viewProj[input.ViewID], mul(draw.model, float4(v.position, 1)));
+    output.ClipPos = mul(push.cascades[0].viewProj[input.ViewID], mul(draw.model, float4(push.positions[input.VertexID], 1)));
     return output;
 }
 

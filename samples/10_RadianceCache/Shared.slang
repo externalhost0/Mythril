@@ -17,9 +17,7 @@ static const uint kCascadeCount = 4;
 static const uint kCascadeSize = 2048;
 
 struct ExposureState {
-    // the scene pass multiplies by this, the exposure pass writes next frame's value
     float exposure;
-    // the exposure the color targets were written with this frame
     float preExposure;
 };
 
@@ -38,6 +36,5 @@ float localGridCoord(float exposedLum) {
 
 struct Cascades {
     float4x4 viewProj[kCascadeCount];
-    // fraction of each map's half width that blends into the next cascade
     float overlap;
 };
