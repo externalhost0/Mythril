@@ -1582,6 +1582,7 @@ int main() {
             .pitch = 0.f,
             .speed = 8.f,
             .farPlane = 200.f,
+            .reverseDepth = true,
         });
 
         lightingData.environmentLight.color = { 0.25f, 0.30f, 0.35f };
@@ -1653,13 +1654,14 @@ int main() {
 #endif
                 }
             }
-            camera.update(deltaTime);
+            camera.updateMovement(deltaTime);
 
             auto windowFramebufferSize = GetSDLWindowFramebufferSize(sdlWindow);
             int windowWidth, windowHeight;
             SDL_GetWindowSize(sdlWindow, &windowWidth, &windowHeight);
             const float aspectRatio = static_cast<float>(windowWidth) / static_cast<float>(windowHeight);
-            const glm::mat4 reversedCameraProj = camera.projection(aspectRatio, true);
+            camera.updateWindow(aspectRatio);
+            const glm::mat4 reversedCameraProj = camera.projection();
             const glm::mat4 cameraView = camera.view();
 
             auto UVToViewRay = [&](const glm::vec2& uv, const glm::mat4& invProj) -> glm::vec3 {
@@ -1837,12 +1839,18 @@ int main() {
                                         glm::mat4_cast(sun_quaternion);
 
 
+            // depth' = w - depth turns the reversed zero-to-one projection back into a forward one for ImGuizmo
+            glm::mat4 depthFlip(1.f);
+            depthFlip[2][2] = -1.f;
+            depthFlip[3][2] = 1.f;
+            const glm::mat4 forwardCameraProj = depthFlip * reversedCameraProj;
+
             ImGuizmo::SetOrthographic(false);
             ImGuizmo::SetDrawlist(ImGui::GetBackgroundDrawList());
             ImGuizmo::SetRect(0, 0, static_cast<float>(windowWidth), static_cast<float>(windowHeight));
             ImGuizmo::Manipulate(
                 glm::value_ptr(cameraView),
-                glm::value_ptr(camera.projection(aspectRatio)),
+                glm::value_ptr(forwardCameraProj),
                 ImGuizmo::OPERATION::ROTATE,
                 ImGuizmo::MODE::WORLD,
                 glm::value_ptr(transformMatrix),

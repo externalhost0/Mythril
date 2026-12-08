@@ -373,10 +373,11 @@ int main() {
                         ShowDebugModeInTitle(sdlWindow, debugMode = e.key.key - SDLK_0);
                 }
             }
-            camera.update(deltaTime);
+            camera.updateMovement(deltaTime);
+            camera.updateWindow(aspectRatio);
 
             const glm::mat4 view = camera.view();
-            const glm::mat4 projection = camera.projection(aspectRatio);
+            const glm::mat4 projection = camera.projection();
             const shaders::PerFrame frameData = {
                 .viewInverse = glm::inverse(view),
                 .projInverse = glm::inverse(projection),
