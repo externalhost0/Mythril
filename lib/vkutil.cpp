@@ -51,15 +51,17 @@ namespace mythril::vkutil {
         PROPS(R32G32B32A32_UINT, 16), // 100
         PROPS(R32G32B32A32_SFLOAT, 16), // 109
         PROPS(D16_UNORM, 2, 1, 1, 1, 1, true), // 124
-        PROPS(D24_UNORM_S8_UINT, 4, 1, 1, 1, 1, true, true), // 129
         PROPS(D32_SFLOAT, 4, 1, 1, 1, 1, true), // 126
+        PROPS(D24_UNORM_S8_UINT, 4, 1, 1, 1, 1, true, true), // 129
         PROPS(D32_SFLOAT_S8_UINT, 5, 1, 1, 1, 1, true, true), // 130
         PROPS(BC7_UNORM_BLOCK, 16, 4, 4, 1, 1, false, false, true), // 145
         PROPS(ETC2_R8G8B8_UNORM_BLOCK, 8, 4, 4, 1, 1, false, false, true), // 147
-        PROPS(ETC2_R8G8B8_SRGB_BLOCK, 8, 4, 4, 1, 1, false, false, true), // 151
-        PROPS(G8_B8R8_2PLANE_420_UNORM, 24, 4, 4, 1, 1, false, false, true, 2), // 1000157000
-        PROPS(G8_B8_R8_3PLANE_420_UNORM, 24, 4, 4, 1, 1, false, false, true, 3), // 1000157001
+        PROPS(ETC2_R8G8B8_SRGB_BLOCK, 8, 4, 4, 1, 1, false, false, true), // 148
+        PROPS(G8_B8_R8_3PLANE_420_UNORM, 24, 4, 4, 1, 1, false, false, true, 3), // 1000156002
+        PROPS(G8_B8R8_2PLANE_420_UNORM, 24, 4, 4, 1, 1, false, false, true, 2), // 1000156003
     } };
+    // GetFormatProperties binary searches this table
+    static_assert(std::ranges::is_sorted(kTextureFormatTable, {}, &TextureFormatProperties::format));
 //	static constexpr std::array<TextureFormatProperties, 32> kTextureFormatTable = {{
 //		PROPS(UNDEFINED, 1),                      // 0
 //		PROPS(R8_UNORM, 1),                       // 9

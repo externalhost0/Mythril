@@ -163,7 +163,9 @@ namespace mythril {
         if (spec.fragmentShader.valid())
             fn(spec.fragmentShader.handle, spec.fragmentShader.entryPoint ? spec.fragmentShader.entryPoint : kFragmentEntryPoint, VK_SHADER_STAGE_FRAGMENT_BIT);
     }
-    static void ForEachStage(const ComputePipelineSpec& spec, const auto& fn) { fn(spec.shader, kComputeEntryPoint, VK_SHADER_STAGE_COMPUTE_BIT); }
+    static void ForEachStage(const ComputePipelineSpec& spec, const auto& fn) {
+        fn(spec.shader, kComputeEntryPoint, VK_SHADER_STAGE_COMPUTE_BIT);
+    }
     static void ForEachStage(const RayTracingPipelineSpec& spec, const auto& fn) {
         for (const auto& [stages, bit]: { std::pair{ &spec.rayGenShaders, VK_SHADER_STAGE_RAYGEN_BIT_KHR }, std::pair{ &spec.missShaders, VK_SHADER_STAGE_MISS_BIT_KHR },
                  std::pair{ &spec.closestHitShaders, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR }, std::pair{ &spec.callableShader, VK_SHADER_STAGE_CALLABLE_BIT_KHR } })
