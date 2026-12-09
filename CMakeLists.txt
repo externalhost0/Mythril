@@ -28,7 +28,7 @@ set(SAMPLE_05_ImGui_REQUIRES              "MYTH_ENABLE_IMGUI_STANDARD")
 set(SAMPLE_06_ComplexShader_REQUIRES      "MYTH_ENABLE_IMGUI_STANDARD")
 set(SAMPLE_07_CompleteScene_REQUIRES      "MYTH_ENABLE_IMGUI_STANDARD;MYTH_ENABLE_TRACY")
 set(SAMPLE_09_Skinning_REQUIRES           "MYTH_ENABLE_IMGUI_STANDARD")
-set(SAMPLE_10_RadianceCache_REQUIRES      "")
+set(SAMPLE_10_RadianceCache_REQUIRES      "MYTH_ENABLE_IMGUI_STANDARD")
 set(ALL_SAMPLES
         01_ClearWindow
         02_Cube
@@ -304,6 +304,9 @@ if(MYTH_ENABLE_TRACY)
     endif()
 endif()
 
+
+# mythril's usage of the slang compiler for mythril-reflect
+# only mythril-reflect uses the library
 add_library(mythril-slang STATIC EXCLUDE_FROM_ALL
         lib/SlangCompiler.cpp
         lib/PushLayout.cpp
