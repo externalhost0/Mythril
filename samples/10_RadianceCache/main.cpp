@@ -79,7 +79,7 @@ static glm::mat4 FitCascade(const std::array<glm::vec3, 8>& corners, const glm::
 struct CascadeSettings {
     float distance = 60.f;
     // 0 spaces uniformly, 1 logarithmically
-    float splitLambda = 0.75f;
+    float splitLambda = 0.85f;
     float overlap = 0.1f;
 };
 

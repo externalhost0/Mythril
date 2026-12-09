@@ -1518,12 +1518,15 @@ namespace mythril {
     }
 
     static TextureAccessCache& TrackerOf(std::unordered_map<TextureHandle, TextureAccessCache>& trackers, AllocatedTexture& texture, const TextureHandle handle) {
-        auto [it, inserted] = trackers.try_emplace(handle, TextureAccessCache{ SubresourceMap<StageAccess>{ texture.getNumMips(), texture.getNumLayers() } });
-        if (inserted || it->second.layoutVersion != texture.getLayoutVersion())
-            it->second.masks.set(it->second.masks.wholeRange(), {
-                .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                .access = VK_ACCESS_2_MEMORY_WRITE_BIT,
-            });
+        constexpr StageAccess kUnknown = {
+            .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .access = VK_ACCESS_2_MEMORY_WRITE_BIT,
+        };
+        const auto it = trackers.find(handle);
+        if (it == trackers.end())
+            return trackers.emplace(handle, TextureAccessCache{ SubresourceMap<StageAccess>{ texture.getNumMips(), texture.getNumLayers(), kUnknown } }).first->second;
+        if (it->second.layoutVersion != texture.getLayoutVersion())
+            it->second.masks.set(it->second.masks.wholeRange(), kUnknown);
         return it->second;
     }
 

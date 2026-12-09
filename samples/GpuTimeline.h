@@ -71,20 +71,35 @@ struct GpuTimeline {
         std::vector<std::array<uint64_t, 2>> ticks;
         std::vector<uint32_t> ready;
         uint64_t newest = 0;
+        constexpr size_t kNoPass = SIZE_MAX;
+        std::array<uint64_t, mythril::kQueueCount> queueEnd{};
+        std::array<size_t, mythril::kQueueCount> previousReady{ kNoPass, kNoPass, kNoPass };
+        std::vector<bool> endTrusted;
         for (uint32_t g = 0; g < groups.size(); ++g) {
+            const auto q = static_cast<size_t>(groups[g].queue);
             std::array<uint64_t, 2> pair{};
-            if (!ctx.getQueryPoolResults(pool.handle(), firstQuery() + 2 * g, pair) || pair[1] < pair[0]) continue;
+            const bool read = ctx.getQueryPoolResults(pool.handle(), firstQuery() + 2 * g, pair) && pair[1] >= pair[0];
+            // a pass execute did not stamp keeps an older frame's pair, which starts before the pass ahead of it on the queue
+            if (!read || pair[0] < queueEnd[q]) {
+                // execute defers the end stamp of the pass ahead past this one, so that end is late
+                if (previousReady[q] != kNoPass) endTrusted[previousReady[q]] = false;
+                previousReady[q] = kNoPass;
+                continue;
+            }
+            queueEnd[q] = pair[1];
+            previousReady[q] = ready.size();
             newest = std::max(newest, pair[1]);
             ready.push_back(g);
             ticks.push_back(pair);
+            endTrusted.push_back(true);
         }
         // drop stamps from older frames, some drivers report an earlier frame's value as available
         uint64_t origin = UINT64_MAX;
         size_t kept = 0;
         for (size_t i = 0; i < ready.size(); ++i) {
-            if (ctx.timestampTicksToNs(newest - ticks[i][0]) > 1e9) continue;
+            if (!endTrusted[i] || ctx.timestampTicksToNs(newest - ticks[i][0]) > 1e9) continue;
             origin = std::min(origin, ticks[i][0]);
-            fresh.push_back(std::move(groups[ready[i]]));
+            fresh.push_back(groups[ready[i]]);
             ticks[kept++] = ticks[i];
         }
         ticks.resize(kept);
@@ -109,8 +124,14 @@ struct GpuTimeline {
             constexpr double kAlpha = 0.02;
             it->startMs += (b.startMs - it->startMs) * kAlpha;
             it->endMs += (b.endMs - it->endMs) * kAlpha;
-            it->ran = true;
             latest[it - averaged.begin()] = std::move(b);
+        }
+        // a pass that ran without stamps (MoltenVK split multiview) stays visible with its last times
+        for (const Block& g: groups) {
+            const auto it = std::ranges::find(averaged, g.name, &Block::name);
+            if (it == averaged.end()) continue;
+            it->ran = true;
+            latest[it - averaged.begin()].ran = true;
         }
         schedules[slot()].assign(schedule.begin(), schedule.end());
     }

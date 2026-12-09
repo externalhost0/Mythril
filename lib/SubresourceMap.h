@@ -78,6 +78,7 @@ namespace mythril {
     private:
         uint32_t _totalMips;
         uint32_t _totalLayers;
+        // use a vector since we can theoretically have around ~(16 * 2048) different ways to view a subresource
         std::vector<Entry> _entries;
 
         static SubresourceRange intersect(const SubresourceRange& a, const SubresourceRange& b) {
