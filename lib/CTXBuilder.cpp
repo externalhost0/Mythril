@@ -69,6 +69,15 @@ namespace mythril {
             return std::strcmp(p.layerName, name) == 0;
         });
     }
+    static bool IsPortabilityDriver(VkPhysicalDevice pd) {
+        uint32_t count = 0;
+        vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, nullptr);
+        std::vector<VkExtensionProperties> extensions(count);
+        vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, extensions.data());
+        return std::ranges::any_of(extensions, [](const VkExtensionProperties& p) {
+            return std::strcmp(p.extensionName, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) == 0;
+        });
+    }
     static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
         VkDebugUtilsMessageSeverityFlagBitsEXT severity,
         VkDebugUtilsMessageTypeFlagsEXT messageType,
@@ -132,7 +141,7 @@ namespace mythril {
         };
 
 
-        // required for moltenvk/kosmickrisp
+        // exposes moltenvk alongside kosmickrisp, device selection prefers the conformant driver
         const bool portability = enableIfAvailable(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         const bool layerSettings = enableIfAvailable(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
 #ifdef DEBUG
@@ -141,6 +150,7 @@ namespace mythril {
         constexpr bool debugUtils = false;
 #endif
         const VkBool32 validateSync = useValidation ? VK_TRUE : VK_FALSE;
+
 #if defined __APPLE__ && DEBUG
         static constexpr uint32_t kMVKLogLevel = 3;
 #endif
@@ -289,14 +299,14 @@ namespace mythril {
                 return std::tolower(a) == std::tolower(b);
             }).empty();
             const bool discrete = inputs.preferDiscrete && props.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-            if (const int rank = named ? 2 : discrete ? 1
-                                                      : 0;
+            const bool conformant = !IsPortabilityDriver(pd);
+            if (const int rank = (named ? 4 : 0) + (discrete ? 2 : 0) + (conformant ? 1 : 0);
                 rank > selectedRank) {
                 selectedDevice = pd;
                 selectedRank = rank;
             }
         }
-        if (inputs.preferredDeviceName && selectedRank < 2) {
+        if (inputs.preferredDeviceName && selectedRank < 4) {
             LOG_SYSTEM_NOSOURCE(LogType::Warning, "No suitable device matches preferredDeviceName \"{}\", using default selection", inputs.preferredDeviceName);
         }
         ASSERT_MSG(selectedDevice != VK_NULL_HANDLE, "Failed to select VkPhysicalDevice. Error: {}", rejections.c_str());
