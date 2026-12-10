@@ -121,9 +121,11 @@ int main() {
         const char* const* sdlExtensions = SDL_Vulkan_GetInstanceExtensions(&sdlExtensionCount);
         auto ctx =
             mythril::CTXBuilder{}
-                .set_vulkan_cfg({ .app_name = "Cool App Name",
+                .set_vulkan_cfg({
+                    .app_name = "Cool App Name",
                     .engine_name = "Cool Engine Name",
-                    .initialMaxTextureCount = 512 })
+                    .initialMaxTextureCount = 512,
+                })
                 .set_window_surface({
                     .instanceExtensions = std::span(sdlExtensions, sdlExtensionCount),
                     .createFunc = [sdlWindow](VkInstance instance) {
@@ -155,8 +157,10 @@ int main() {
             .path = kDataDir / shaders::Scene::kSpirvFile,
             .debugName = "Scene Shader",
         });
-        mythril::Shader shadowShader = ctx->createShader({ .path = kDataDir / shaders::Shadow::kSpirvFile,
-            .debugName = "Shadow Shader" });
+        mythril::Shader shadowShader = ctx->createShader({
+            .path = kDataDir / shaders::Shadow::kSpirvFile,
+            .debugName = "Shadow Shader",
+        });
         constexpr VkBool32 kAlphaTestOff = VK_FALSE;
         constexpr VkBool32 kAlphaTestOn = VK_TRUE;
         mythril::GraphicsPipeline opaquePipeline = ctx->createGraphicsPipeline({

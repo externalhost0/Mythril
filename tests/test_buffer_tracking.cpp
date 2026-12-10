@@ -49,7 +49,7 @@ namespace {
     std::vector<std::string> checkPass(const StageAccess prior, const std::vector<StageAccess>& uses) {
         vkutil::BufferAccessTracker tracker = {};
         vkutil::TrackBufferAccess(tracker, prior);
-        std::vector<CompiledBufferBarrier> planned;
+        std::pmr::vector<CompiledBufferBarrier> planned;
         for (const StageAccess& use: uses)
             AddBufferBarrier(planned, {}, use);
         Step pass{ "pass", {}, uses };

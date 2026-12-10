@@ -29,7 +29,7 @@ struct Camera {
     float farPlane;
 };
 
-static shaders::Vertex MakeVertex(const glm::vec3 position, const glm::vec3 normal, const glm::vec2 uv) {
+static constexpr shaders::Vertex MakeVertex(const glm::vec3 position, const glm::vec3 normal, const glm::vec2 uv) {
     return {
         .position = position,
         .uv_x = uv.x,
@@ -38,7 +38,7 @@ static shaders::Vertex MakeVertex(const glm::vec3 position, const glm::vec3 norm
     };
 }
 
-const std::vector<shaders::Vertex> cubeVertices = {
+constexpr std::array<shaders::Vertex, 24> cubeVertices = {
     // front face
     MakeVertex({ -1.f, -1.f, -1.f }, { 0.f, 0.f, -1.f }, { 0.0f, 0.0f }), // A 0
     MakeVertex({ 1.f, -1.f, -1.f }, { 0.f, 0.f, -1.f }, { 1.0f, 0.0f }), // B 1

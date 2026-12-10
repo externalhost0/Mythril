@@ -22,6 +22,9 @@
 #include <unordered_set>
 #include <variant>
 #include <vector>
+#include <bitset>
+#include <memory_resource>
+#include <string_view>
 
 #include <volk.h>
 
@@ -150,8 +153,10 @@ namespace mythril {
         std::variant<DeclaredTexture, ImportedTexture, SwapchainTexture> source;
         std::optional<ExternalAccess> external;
     };
-    inline uint32_t IdOf(const GraphTexture texture) { return GraphTextureAccess::index(texture); }
-    inline const GraphResource& ResourceOf(const std::vector<GraphResource>& textures, const GraphTexture texture) {
+    inline uint32_t IdOf(const GraphTexture texture) {
+        return GraphTextureAccess::index(texture);
+    }
+    inline const GraphResource& ResourceOf(std::span<const GraphResource> textures, const GraphTexture texture) {
         ASSERT_MSG(texture.valid() && IdOf(texture) < textures.size(), "GraphTexture does not belong to this RenderGraph.");
         return textures[IdOf(texture)];
     }
@@ -257,7 +262,7 @@ namespace mythril {
         StageAccess dstMask{};
     };
     // barriers in one vkCmdPipelineBarrier2 do not chain, so a buffer gets one barrier per pass that covers every use
-    inline void AddBufferBarrier(std::vector<CompiledBufferBarrier>& barriers, const BufferHandle handle, const StageAccess dstMask) {
+    inline void AddBufferBarrier(std::pmr::vector<CompiledBufferBarrier>& barriers, const BufferHandle handle, const StageAccess dstMask) {
         const auto it = std::ranges::find(barriers, handle, &CompiledBufferBarrier::handle);
         if (it == barriers.end()) {
             barriers.push_back({ handle, dstMask });
@@ -267,28 +272,104 @@ namespace mythril {
         it->dstMask.access |= dstMask.access;
     }
 
+    using PassAllocator = std::pmr::polymorphic_allocator<>;
+
+    template<typename... Parts>
+    std::string JoinKey(const Parts&... parts) {
+        std::string joined;
+        (joined.append(std::string_view(parts)), ...);
+        return joined;
+    }
+
     struct PassMember {
-        std::string name;
+        using allocator_type = PassAllocator;
+
+        PassMember(std::string_view memberName,
+            const PassExecute* exec,
+            std::span<const GraphTexture> sorted,
+            std::span<const TextureDependencyDesc> textures,
+            std::span<const BufferDependencyDesc> buffers,
+            const allocator_type& a) :
+            name(memberName, a),
+            execute(exec),
+            sortedDeclaredTextures(sorted.begin(), sorted.end(), a),
+            textureDependencies(textures.begin(), textures.end(), a),
+            bufferDependencies(buffers.begin(), buffers.end(), a) {}
+
+        PassMember(PassMember&&) noexcept = default;
+
+        PassMember(PassMember&& o, const allocator_type& a) :
+            name(std::move(o.name), a),
+            execute(o.execute),
+            sortedDeclaredTextures(std::move(o.sortedDeclaredTextures), a),
+            textureDependencies(std::move(o.textureDependencies), a),
+            bufferDependencies(std::move(o.bufferDependencies), a) {}
+
+        PassMember& operator=(PassMember&&) = default;
+
+        std::pmr::string name;
         const PassExecute* execute = nullptr;
-        std::vector<GraphTexture> sortedDeclaredTextures;
-        std::vector<TextureDependencyDesc> textureDependencies;
-        std::vector<BufferDependencyDesc> bufferDependencies;
+        std::pmr::vector<GraphTexture> sortedDeclaredTextures;
+        std::pmr::vector<TextureDependencyDesc> textureDependencies;
+        std::pmr::vector<BufferDependencyDesc> bufferDependencies;
     };
 
     struct CompiledPass {
+        using allocator_type = PassAllocator;
+
+        explicit CompiledPass(const allocator_type& a) :
+            name(a),
+            imageBarriers(a),
+            bufferBarriers(a),
+            exitBarriers(a),
+            members(a),
+            transferOps(a),
+            colorAttachments(a),
+            releases(a),
+            acquires(a),
+            externalEntries(a),
+            externalExits(a),
+            descIndices(a) {}
+
+        CompiledPass(CompiledPass&&) noexcept = default;
+
+        CompiledPass(CompiledPass&& o, const allocator_type& a) :
+            name(std::move(o.name), a),
+            type(o.type),
+            imageBarriers(std::move(o.imageBarriers), a),
+            bufferBarriers(std::move(o.bufferBarriers), a),
+            exitBarriers(std::move(o.exitBarriers), a),
+            members(std::move(o.members), a),
+            transferOps(std::move(o.transferOps), a),
+            colorAttachments(std::move(o.colorAttachments), a),
+            depthAttachment(std::move(o.depthAttachment)),
+            renderArea(o.renderArea),
+            layerCount(o.layerCount),
+            viewMask(o.viewMask),
+            queue(o.queue),
+            batch(o.batch),
+            batchWaits(o.batchWaits),
+            releases(std::move(o.releases), a),
+            acquires(std::move(o.acquires), a),
+            externalEntries(std::move(o.externalEntries), a),
+            externalExits(std::move(o.externalExits), a),
+            descIndices(std::move(o.descIndices), a) {}
+
+        CompiledPass& operator=(CompiledPass&&) = default;
+
         // transferred info from source
-        std::string name;
+        std::pmr::string name;
         PassDesc::Type type{};
 
-        std::vector<CompiledImageBarrier> imageBarriers;
-        std::vector<CompiledBufferBarrier> bufferBarriers;
-        std::vector<CompiledImageBarrier> exitBarriers;
+        std::pmr::vector<CompiledImageBarrier> imageBarriers;
+        std::pmr::vector<CompiledBufferBarrier> bufferBarriers;
+        std::pmr::vector<CompiledImageBarrier> exitBarriers;
         // callbacks recorded in order inside this pass's barriers and rendering scope, empty for transfer passes
-        std::vector<PassMember> members;
-        std::vector<TransferOp> transferOps;
+        std::pmr::vector<PassMember> members;
+        std::pmr::vector<TransferOp> transferOps;
 
         // new info transformed from source on compile()
-        std::vector<AttachmentInfo> colorAttachments;
+        std::pmr::vector<AttachmentInfo> colorAttachments;
         std::optional<AttachmentInfo> depthAttachment;
         VkRect2D renderArea{};
         uint32_t layerCount = 1;
@@ -296,11 +377,11 @@ namespace mythril {
         QueueAffinity queue = QueueAffinity::Graphics;
         uint32_t batch = 0;
         std::array<uint32_t, kQueueCount> batchWaits{ UINT32_MAX, UINT32_MAX, UINT32_MAX };
-        std::vector<uint32_t> releases;
-        std::vector<uint32_t> acquires;
-        std::vector<uint32_t> externalEntries;
-        std::vector<uint32_t> externalExits;
-        std::vector<uint32_t> descIndices;
+        std::pmr::vector<uint32_t> releases;
+        std::pmr::vector<uint32_t> acquires;
+        std::pmr::vector<uint32_t> externalEntries;
+        std::pmr::vector<uint32_t> externalExits;
+        std::pmr::vector<uint32_t> descIndices;
     };
 
     // indexed by GraphTexture id
@@ -349,10 +430,70 @@ namespace mythril {
         std::vector<ResourceUse> textures;
         std::vector<ResourceUse> buffers;
     };
-    struct PassEdges {
-        std::vector<std::unordered_set<uint32_t>> data;
-        std::vector<std::unordered_set<uint32_t>> order;
+
+    template<unsigned int VertexCount>
+    class FixedAdjacencyMatrix {
+    public:
+        void connect(unsigned int source, unsigned int target) {
+            _values[indexForPos(source, target)] = 1;
+        }
+        void disconnect(unsigned int source, unsigned int target) {
+            _values[indexForPos(source, target)] = 0;
+        }
+        bool get(unsigned int source, unsigned int target) const {
+            return _values[indexForPos(source, target)];
+        }
+    private:
+        static unsigned int indexForPos(unsigned int source, unsigned target) {
+            return source + (target * VertexCount);
+        }
+
+        std::bitset<VertexCount * VertexCount> _values;
     };
+
+    class DynamicAdjacencyMatrix {
+    public:
+        explicit DynamicAdjacencyMatrix(unsigned int vertexCount) :
+            _vertexCount(vertexCount),
+            _values(static_cast<size_t>(vertexCount) * vertexCount, false) {}
+
+        void connect(unsigned int source, unsigned int target) {
+            _values[indexForPos(source, target)] = true;
+        }
+        void disconnect(unsigned int source, unsigned int target) {
+            _values[indexForPos(source, target)] = false;
+        }
+        bool get(unsigned int source, unsigned int target) const {
+            return _values[indexForPos(source, target)];
+        }
+    private:
+        size_t indexForPos(unsigned int source, unsigned int target) const {
+            ASSERT_MSG(source < _vertexCount && target < _vertexCount, "Requested edge ({}, {}) is out of bounds of the {} vertices in the DynamicAdjacencyMatrix", source, target, _vertexCount);
+            return source + static_cast<size_t>(target) * _vertexCount;
+        }
+
+        unsigned int _vertexCount;
+        std::vector<bool> _values;
+    };
+
+    using PassMatrix = DynamicAdjacencyMatrix;
+    struct PassEdges {
+        explicit PassEdges(const uint32_t count) :
+            data(count),
+            order(count),
+            passCount(count) {}
+
+        PassMatrix data;
+        PassMatrix order;
+        uint32_t passCount;
+    };
+    template<typename Fn>
+    void ForEachPredecessor(const PassMatrix& matrix, const uint32_t passCount, const uint32_t pass, Fn&& fn) {
+        for (uint32_t pred = 0; pred < passCount; ++pred) {
+            if (matrix.get(pred, pass))
+                fn(pred);
+        }
+    }
     inline bool isWrite(const TextureAccess access) {
         return access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite || access == TextureAccess::TransferWrite;
     }
@@ -367,14 +508,14 @@ namespace mythril {
                access == BufferAccess::AccelerationStructureBuildWrite || access == BufferAccess::AccelerationStructureScratch;
     }
 #ifdef DEBUG
-    void CheckBuildHazards(const PassDesc& pass, const std::vector<GraphBufferResource>& buffers);
+    void CheckBuildHazards(const PassDesc& pass, std::span<GraphBufferResource> buffers);
 #endif
     // the least capable queue type a pass can run on, and what keeps it on the graphics queue
     struct QueueNeed {
         PassDesc::Type type{};
         const char* graphicsReason = nullptr;
     };
-    QueueNeed QueueNeedOf(const PassDesc& pass, const std::vector<GraphResource>& textures);
+    QueueNeed QueueNeedOf(const PassDesc& pass, std::span<GraphResource> textures);
 #ifdef DEBUG
     constexpr uint8_t kReadUse = 1;
     constexpr uint8_t kWriteUse = 2;
@@ -457,10 +598,10 @@ namespace mythril {
     }
     inline PassEdges BuildPassEdges(const std::span<const PassUses> passes, const size_t textureCount, const size_t bufferCount) {
         constexpr uint32_t kNone = UINT32_MAX;
-        PassEdges edges{ std::vector<std::unordered_set<uint32_t>>(passes.size()), std::vector<std::unordered_set<uint32_t>>(passes.size()) };
-        const auto build = [&](std::vector<ResourceUse> PassUses::* member, const size_t count) {
+        PassEdges edges(static_cast<uint32_t>(passes.size()));
+        const auto connectUses = [&](std::vector<ResourceUse> PassUses::* member, const size_t resourceCount) {
             // producers[id][v] made version v + 1
-            std::vector<std::vector<uint32_t>> producers(count);
+            std::vector<std::vector<uint32_t>> producers(resourceCount);
             for (uint32_t i = 0; i < passes.size(); ++i) {
                 for (const ResourceUse& use: passes[i].*member) {
                     if (!use.write)
@@ -476,19 +617,19 @@ namespace mythril {
                     const std::vector<uint32_t>& made = producers[use.id];
                     if (use.version >= 1 && use.version - 1 < made.size()) {
                         if (const uint32_t producer = made[use.version - 1]; producer != kNone && producer != i) {
-                            edges.data[i].insert(producer);
-                            edges.order[i].insert(producer);
+                            edges.data.connect(producer, i);
+                            edges.order.connect(producer, i);
                         }
                     }
                     if (!use.write && use.version < made.size()) {
                         if (const uint32_t next = made[use.version]; next != kNone && next != i)
-                            edges.order[next].insert(i);
+                            edges.order.connect(i, next);
                     }
                 }
             }
         };
-        build(&PassUses::textures, textureCount);
-        build(&PassUses::buffers, bufferCount);
+        connectUses(&PassUses::textures, textureCount);
+        connectUses(&PassUses::buffers, bufferCount);
         return edges;
     }
 
@@ -706,29 +847,46 @@ namespace mythril {
     }
 
     inline std::vector<bool> HasIndependentMainWork(const std::span<const QueueAffinity> queues, const std::span<const std::vector<uint32_t>> predecessors) {
-        const size_t n = queues.size();
-        std::vector<std::vector<bool>> before(n, std::vector<bool>(n, false));
-        for (size_t pass = 0; pass < n; ++pass) {
+        const auto passCount = static_cast<uint32_t>(queues.size());
+        PassMatrix runsBefore(passCount);
+        for (uint32_t pass = 0; pass < passCount; ++pass) {
             for (const uint32_t pred: predecessors[pass]) {
-                before[pass][pred] = true;
-                for (size_t i = 0; i < n; ++i)
-                    before[pass][i] = before[pass][i] || before[pred][i];
+                runsBefore.connect(pred, pass);
+                for (uint32_t earlier = 0; earlier < passCount; ++earlier) {
+                    if (runsBefore.get(earlier, pred))
+                        runsBefore.connect(earlier, pass);
+                }
             }
         }
-        std::vector<bool> result(n, false);
-        for (size_t pass = 0; pass < n; ++pass) {
-            for (size_t other = 0; other < n && !result[pass]; ++other)
-                result[pass] = other != pass && queues[other] == QueueAffinity::Graphics && !before[pass][other] && !before[other][pass];
+        const auto ordered = [&](const uint32_t a, const uint32_t b) {
+            return runsBefore.get(a, b) || runsBefore.get(b, a);
+        };
+        std::vector<bool> independent(passCount, false);
+        for (uint32_t pass = 0; pass < passCount; ++pass) {
+            for (uint32_t other = 0; other < passCount && !independent[pass]; ++other)
+                independent[pass] = other != pass && queues[other] == QueueAffinity::Graphics && !ordered(pass, other);
         }
-        return result;
+        return independent;
     }
 
-    std::vector<uint32_t> cull_unused_passes(const std::vector<uint32_t>& topo_sorted_order, const std::vector<std::unordered_set<uint32_t>>& predecessors, const std::vector<PassDesc>& pass_descs, const std::vector<GraphResource>& textures);
+    std::vector<uint32_t> CullUnusedPasses(const PassMatrix& predecessors, std::span<const PassDesc> passes, std::span<const GraphResource> textures);
 
     // only pass types resolve here so LOG_PASS and ASSERT_PASS can't be handed a loose string
     inline std::string_view PassLogName(const PassDesc& pass) { return pass.name; }
     inline std::string_view PassLogName(const CompiledPass& pass) { return pass.name; }
     inline std::string_view PassLogName(const PassMember& pass) { return pass.name; }
+
+    struct RenderGraph::FrameData {
+        void reset() {
+            passDescriptions = std::pmr::vector<PassDesc>(&arena);
+            compiledPasses = std::pmr::vector<CompiledPass>(&arena);
+            arena.clear();
+        }
+
+        PassArena arena;
+        std::pmr::vector<PassDesc> passDescriptions{ &arena };
+        std::pmr::vector<CompiledPass> compiledPasses{ &arena };
+    };
 
     struct RenderGraph::DebugState {
         bool hasReportedCompile = false;

@@ -47,6 +47,16 @@ namespace {
     }
 }
 
+namespace {
+    std::unordered_set<uint32_t> PredecessorsOf(const PassEdges& edges, const PassMatrix& matrix, const uint32_t pass) {
+        std::unordered_set<uint32_t> result;
+        ForEachPredecessor(matrix, edges.passCount, pass, [&](const uint32_t pred) {
+            result.insert(pred);
+        });
+        return result;
+    }
+}
+
 TEST_CASE("versions order a reader before the next writer and after the writer it reads") {
     std::vector<PassDesc> passes(4);
     passes[0].textureDependencyOperations.push_back(Use(0, 0, TextureAccess::StorageWrite));
@@ -55,12 +65,12 @@ TEST_CASE("versions order a reader before the next writer and after the writer i
     passes[3].textureDependencyOperations.push_back(Use(0, 2, TextureAccess::Sampled));
     const PassEdges edges = BuildPassEdges(UsesOfAll(passes), 1, 0);
 
-    CHECK(edges.data[0].empty());
-    CHECK(edges.data[1] == std::unordered_set<uint32_t>{ 0 });
-    CHECK(edges.data[2] == std::unordered_set<uint32_t>{ 0 });
-    CHECK(edges.data[3] == std::unordered_set<uint32_t>{ 2 });
-    CHECK(edges.order[2] == std::unordered_set<uint32_t>{ 0, 1 });
-    CHECK(edges.order[3] == std::unordered_set<uint32_t>{ 2 });
+    CHECK(PredecessorsOf(edges, edges.data, 0).empty());
+    CHECK(PredecessorsOf(edges, edges.data, 1) == std::unordered_set<uint32_t>{ 0 });
+    CHECK(PredecessorsOf(edges, edges.data, 2) == std::unordered_set<uint32_t>{ 0 });
+    CHECK(PredecessorsOf(edges, edges.data, 3) == std::unordered_set<uint32_t>{ 2 });
+    CHECK(PredecessorsOf(edges, edges.order, 2) == std::unordered_set<uint32_t>{ 0, 1 });
+    CHECK(PredecessorsOf(edges, edges.order, 3) == std::unordered_set<uint32_t>{ 2 });
 }
 
 TEST_CASE("culling follows data edges, so a reader ordered before a kept writer is still culled") {
@@ -80,8 +90,8 @@ TEST_CASE("culling follows data edges, so a reader ordered before a kept writer 
     passes[2].textureDependencyOperations.push_back(Use(0, 1, TextureAccess::StorageReadWrite));
     passes[2].textureDependencyOperations.push_back(Use(1, 0, TextureAccess::StorageWrite));
     const PassEdges edges = BuildPassEdges(UsesOfAll(passes), textures.size(), 0);
-    REQUIRE(edges.order[2].contains(1));
-    CHECK(cull_unused_passes({ 0, 1, 2 }, edges.data, passes, textures) == std::vector<uint32_t>{ 0, 2 });
+    REQUIRE(edges.order.get(1, 2));
+    CHECK(CullUnusedPasses(edges.data, passes, textures) == std::vector<uint32_t>{ 0, 2 });
 }
 
 TEST_CASE("the scheduler keeps a merge chain whole in every declaration order") {

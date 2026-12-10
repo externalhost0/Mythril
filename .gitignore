@@ -58,3 +58,6 @@ tools/trace.sh
 tools/trace_report.py
 tools/xctrace_table.py
 tools/metal_repro.swift
+
+# slop
+tests/

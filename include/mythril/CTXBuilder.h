@@ -65,17 +65,11 @@ namespace mythril {
         uint16_t initialMaxSamplerCount = 16u;
     };
 
-    struct VulkanInfoSpec {
-        const char* app_name = "Untitled App";
-        const char* engine_name = "Untitled Engine";
-        bool enableValidation = true;
-        std::span<const char*> instanceExtensions = {};
-        std::span<const char*> deviceExtensions = {};
-    };
-
-    enum class WindowMode { Windowed,
+    enum class WindowMode {
+        Windowed,
         Fullscreen,
-        Headless };
+        Headless,
+    };
     struct WindowSpec {
         std::string title = "Untitled Window";
         WindowMode mode = WindowMode::Windowed;

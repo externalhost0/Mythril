@@ -174,12 +174,11 @@ TEST_CASE("culling keeps every write the graph cannot see and drops unread decla
     passes[5].name = "writes declared, never read";
     passes[5].textureDependencyOperations.emplace_back(declared, TextureAccess::StorageWrite);
 
-    std::vector<std::unordered_set<uint32_t>> predecessors(passes.size());
-    predecessors[1] = { 0 };
-    predecessors[4] = { 1 };
-    predecessors[5] = { 1 };
-    const std::vector<uint32_t> order = { 0, 1, 2, 3, 4, 5 };
-    CHECK(cull_unused_passes(order, predecessors, passes, textures) == std::vector<uint32_t>{ 0, 1, 2, 3 });
+    PassMatrix predecessors(static_cast<unsigned int>(passes.size()));
+    predecessors.connect(0, 1);
+    predecessors.connect(1, 4);
+    predecessors.connect(1, 5);
+    CHECK(CullUnusedPasses(predecessors, passes, textures) == std::vector<uint32_t>{ 0, 1, 2, 3 });
 }
 
 TEST_CASE("relative sizes floor each axis and never reach zero") {
@@ -257,7 +256,7 @@ namespace {
     }
 
     CompiledPass Group(std::vector<AttachmentInfo> colors, std::vector<GraphTexture> alsoDeclared = {}) {
-        CompiledPass group;
+        CompiledPass group(std::pmr::get_default_resource());
         std::vector<GraphTexture> declared = std::move(alsoDeclared);
         for (const AttachmentInfo& color: colors) {
             declared.push_back(color.target.resource);
@@ -266,11 +265,8 @@ namespace {
         }
         std::ranges::sort(declared, {}, GraphTextureAccess::index);
         declared.erase(std::ranges::unique(declared).begin(), declared.end());
-        group.members.push_back({
-            .name = "member",
-            .sortedDeclaredTextures = std::move(declared),
-        });
-        group.colorAttachments = std::move(colors);
+        group.members.emplace_back("member", nullptr, declared, std::span<const TextureDependencyDesc>{}, std::span<const BufferDependencyDesc>{});
+        group.colorAttachments.assign(colors.begin(), colors.end());
         return group;
     }
 

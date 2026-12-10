@@ -65,7 +65,7 @@ namespace mythril {
 #ifdef DEBUG
     static bool FirstReport(const PassMember* member, const std::string& message) {
         static std::unordered_set<std::string> seen;
-        return seen.insert(member ? member->name + '\n' + message : message).second;
+        return seen.insert(member ? JoinKey(member->name, "\n", message) : message).second;
     }
 #endif
 

@@ -27,7 +27,7 @@ struct GpuTimeline {
         bool ran = true;
     };
     mythril::QueryPool pool;
-    std::array<std::vector<mythril::ScheduledPass>, kSlots> schedules;
+    std::array<std::vector<Block>, kSlots> slotGroups;
     std::vector<Block> latest;
     std::vector<Block> averaged;
     uint64_t frame = 0;
@@ -55,18 +55,24 @@ struct GpuTimeline {
     }
     uint32_t firstQuery() const { return slot() * 2 * kMaxGroups; }
 
-    // call between compile and execute, it reads the slot this frame is about to overwrite
-    void collect(const mythril::CTX& ctx, std::span<const mythril::ScheduledPass> schedule) {
-        if (!pool.valid()) return;
+    static std::vector<Block> GroupsOf(std::span<const mythril::ScheduledPass> schedule) {
         std::vector<Block> groups;
-        for (const mythril::ScheduledPass& pass: schedules[slot()]) {
+        for (const mythril::ScheduledPass& pass: schedule) {
             if (pass.culled) continue;
             if (pass.mergeGroup >= groups.size()) groups.resize(pass.mergeGroup + 1);
             Block& block = groups[pass.mergeGroup];
-            block.name += block.name.empty() ? pass.name : " + " + pass.name;
+            if (!block.name.empty()) block.name += " + ";
+            block.name += pass.name;
             block.type = pass.type;
             block.queue = pass.queue;
         }
+        return groups;
+    }
+
+    // call between compile and execute, it reads the slot this frame is about to overwrite
+    void collect(const mythril::CTX& ctx, std::span<const mythril::ScheduledPass> schedule) {
+        if (!pool.valid()) return;
+        const std::vector<Block>& groups = slotGroups[slot()];
         std::vector<Block> fresh;
         std::vector<std::array<uint64_t, 2>> ticks;
         std::vector<uint32_t> ready;
@@ -108,7 +114,7 @@ struct GpuTimeline {
             fresh[i].endMs = ctx.timestampTicksToNs(ticks[i][1] - origin) * 1e-6;
         }
         if (fresh.empty()) {
-            schedules[slot()].assign(schedule.begin(), schedule.end());
+            slotGroups[slot()] = GroupsOf(schedule);
             return;
         }
         // passes are kept by name once seen, so a pass a frame skips keeps its row and its last times
@@ -133,7 +139,7 @@ struct GpuTimeline {
             it->ran = true;
             latest[it - averaged.begin()].ran = true;
         }
-        schedules[slot()].assign(schedule.begin(), schedule.end());
+        slotGroups[slot()] = GroupsOf(schedule);
     }
     void advance() { ++frame; }
 };

@@ -534,7 +534,7 @@ namespace mythril {
         return { structure->_vkDeviceAddress };
     }
 
-    static VkPipelineLayout BuildPipelineLayout(VkDevice device, const std::vector<VkDescriptorSetLayout>& layouts, const std::vector<VkPushConstantRange>& ranges) {
+    static VkPipelineLayout BuildPipelineLayout(VkDevice device, std::span<VkDescriptorSetLayout> layouts, const std::vector<VkPushConstantRange>& ranges) {
         const VkPipelineLayoutCreateInfo pipeline_layout_info = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .setLayoutCount = static_cast<uint32_t>(layouts.size()),
@@ -547,7 +547,7 @@ namespace mythril {
         return plLayout;
     }
 
-    static PipelineLayoutSignature MergeSignatures(const std::vector<PipelineLayoutSignature>& pipelineSignatures) {
+    static PipelineLayoutSignature MergeSignatures(std::span<PipelineLayoutSignature> pipelineSignatures) {
         PipelineLayoutSignature out;
 
         for (const PipelineLayoutSignature& sig: pipelineSignatures)
@@ -755,7 +755,7 @@ namespace mythril {
         std::vector<VkRayTracingShaderGroupCreateInfoKHR> shaderGroups(kMaxShaderGroups);
 
         for (auto& raygenShader: spec.rayGenShaders) {
-            if (const auto shader = _shaderPool.get(raygenShader.handle)) {
+            if (_shaderPool.get(raygenShader.handle)) {
                 shaderGroups[numShaderGroups++] = {
                     .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
                     .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
@@ -767,7 +767,7 @@ namespace mythril {
             }
         }
         for (auto& missShader: spec.missShaders) {
-            if (const auto shader = _shaderPool.get(missShader.handle)) {
+            if (_shaderPool.get(missShader.handle)) {
                 numMissGroups++;
                 shaderGroups[numShaderGroups++] = {
                     .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
@@ -780,7 +780,7 @@ namespace mythril {
             }
         }
         for (auto& closestHitShader: spec.closestHitShaders) {
-            if (const auto shader = _shaderPool.get(closestHitShader.handle)) {
+            if (_shaderPool.get(closestHitShader.handle)) {
                 numHitGroups++;
                 shaderGroups[numShaderGroups++] = {
                     .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
@@ -793,7 +793,7 @@ namespace mythril {
             }
         }
         for (auto& callableShader: spec.callableShader) {
-            if (const auto shader = _shaderPool.get(callableShader.handle)) {
+            if (_shaderPool.get(callableShader.handle)) {
                 numCallableGroups++;
                 shaderGroups[numShaderGroups++] = {
                     .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
@@ -2331,7 +2331,7 @@ namespace mythril {
     }
     TextureViewKey CTX::createTextureView(TextureHandle handle, const TextureViewSpec& spec) {
         const TextureViewKey key = detail::packTextureViewKey(spec.mipLevel, spec.numMipLevels, spec.layer, spec.numLayers);
-        AllocatedTexture& tex = access(handle);
+        const AllocatedTexture& tex = access(handle);
         if (tex._additionalViews.contains(key)) {
             return key; // already cached
         }
@@ -2350,13 +2350,13 @@ namespace mythril {
     }
     VkImageView CTX::getTextureView(TextureHandle handle, TextureViewKey key) const {
         const AllocatedTexture& tex = view(handle);
-        auto it = tex._additionalViews.find(key);
+        const auto it = tex._additionalViews.find(key);
         ASSERT_MSG(it != tex._additionalViews.end(), "TextureViewKey not found in texture!");
         return view(it->second).getImageView();
     }
     TextureHandle CTX::getTextureViewHandle(TextureHandle handle, TextureViewKey key) const {
         const AllocatedTexture& tex = view(handle);
-        auto it = tex._additionalViews.find(key);
+        const auto it = tex._additionalViews.find(key);
         ASSERT_MSG(it != tex._additionalViews.end(), "TextureViewKey not found in texture!");
         return it->second;
     }

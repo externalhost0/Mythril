@@ -1816,7 +1816,7 @@ int main() {
                     constexpr const char* kQueueNames[] = { "main", "async compute", "async transfer" };
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(pass.name.c_str());
+                    ImGui::TextUnformatted(pass.name.data(), pass.name.data() + pass.name.size());
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(kQueueNames[static_cast<int>(pass.queue)]);
                     ImGui::TableNextColumn();

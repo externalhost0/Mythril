@@ -55,7 +55,7 @@ namespace mythril {
             return;
         // traversal also reads every BLAS the build of this TLAS version named
         const AccelerationStructureHandle handle = _rGraph._buffers[GraphBufferAccess::index(storage)].structure->handle;
-        for (const TransferOp& op: _rGraph._passDescriptions[*producer].transferOps)
+        for (const TransferOp& op: _rGraph._frame->passDescriptions[*producer].transferOps)
             if (const auto* build = std::get_if<AccelerationStructureBuildOp>(&op); build && build->structure == handle)
                 for (const GraphBuffer blas: build->instanced)
                     declareOnce(blas, BufferAccess::AccelerationStructureRead);
@@ -109,7 +109,7 @@ namespace mythril {
 
 #ifdef DEBUG
     // a pass records its ops with no barrier between them, so no buffer a build reads may be written in the same pass
-    void CheckBuildHazards(const PassDesc& pass, const std::vector<GraphBufferResource>& buffers) {
+    void CheckBuildHazards(const PassDesc& pass, std::span<GraphBufferResource> buffers) {
         for (const BufferDependencyDesc& read: pass.bufferDependencyOperations) {
             if (read.access != BufferAccess::AccelerationStructureBuildInput && read.access != BufferAccess::AccelerationStructureBuildRead)
                 continue;

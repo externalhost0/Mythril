@@ -12,40 +12,40 @@ namespace mythril {
     using namespace detail;
 
 #ifdef DEBUG
-    void RenderGraph::reportDeclarations(CTX& rCtx, const std::vector<uint32_t>& culled_order, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const {
+    void RenderGraph::reportDeclarations(CTX& rCtx, std::span<const uint32_t> culledOrder, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const {
         const auto isNew = [&](const std::string& key) {
             return findings.insert(key).second && !_debug->findings.contains(key);
         };
-        std::vector<bool> kept(_passDescriptions.size(), false);
-        for (const uint32_t pass_idx: culled_order)
+        std::vector<bool> kept(_frame->passDescriptions.size(), false);
+        for (const uint32_t pass_idx: culledOrder)
             kept[pass_idx] = true;
         std::unordered_set<uint64_t> consumedTextureVersions;
         const auto versionKey = [](const uint32_t id, const uint32_t version) {
             return (static_cast<uint64_t>(id) << 32) | version;
         };
-        for (const uint32_t pass_idx: culled_order) {
+        for (const uint32_t pass_idx: culledOrder) {
             for (const ResourceUse& use: passUses[pass_idx].textures)
                 consumedTextureVersions.insert(versionKey(use.id, use.version));
         }
         const auto isDeclared = [&](const GraphTexture texture) {
             return std::holds_alternative<DeclaredTexture>(ResourceOf(_textures, texture).source);
         };
-        for (uint32_t pass_idx = 0; pass_idx < _passDescriptions.size(); ++pass_idx) {
-            const PassDesc& desc = _passDescriptions[pass_idx];
+        for (uint32_t pass_idx = 0; pass_idx < _frame->passDescriptions.size(); ++pass_idx) {
+            const PassDesc& desc = _frame->passDescriptions[pass_idx];
             if (!kept[pass_idx]) {
-                if (isNew("culled " + desc.name))
+                if (isNew(JoinKey("culled ", desc.name)))
                     LOG_PASS(LogType::Suggestion, desc, "Was culled, no pass that reaches the back buffer, an import, a buffer or a side effect reads what it writes. Remove it, or mark it sideEffect() if it has effects the graph cannot see.");
                 continue;
             }
             const bool declaresNothing = desc.attachmentOperations.empty() && desc.textureDependencyOperations.empty() && desc.bufferDependencyOperations.empty();
-            if (desc.sideEffect && declaresNothing && isNew("unordered side effect " + desc.name))
+            if (desc.sideEffect && declaresNothing && isNew(JoinKey("unordered side effect ", desc.name)))
                 LOG_PASS(LogType::Warning, desc, "Is a side effect that declares no accesses, so nothing orders it against other passes. Declare the resources it touches.");
             for (const TextureDependencyDesc& dependency: desc.textureDependencyOperations) {
                 const GraphTexture texture = dependency.texDesc.texture;
-                if (!isWrite(dependency.access) && dependency.version == 0 && isDeclared(texture) && isNew("undefined read " + desc.name + " " + std::string(nameOf(texture))))
+                if (!isWrite(dependency.access) && dependency.version == 0 && isDeclared(texture) && isNew(JoinKey("undefined read ", desc.name, " ", nameOf(texture))))
                     LOG_PASS(LogType::Warning, desc, "Reads graph texture '{}' before any pass writes it this frame, its contents are undefined. Declare the pass that writes it first.", nameOf(texture));
             }
-            const std::vector<BufferDependencyDesc>& buffers = desc.bufferDependencyOperations;
+            const auto& buffers = desc.bufferDependencyOperations;
             for (auto first = buffers.begin(); first != buffers.end(); ++first) {
                 if (std::ranges::find(buffers.begin(), first, first->handle, &BufferDependencyDesc::handle) != first)
                     continue;
@@ -63,7 +63,7 @@ namespace mythril {
                     }))
                     continue;
                 const std::string_view name = std::ranges::find(_buffers, first->handle, &GraphBufferResource::handle)->debugName;
-                if (!isNew("repeated buffer " + desc.name + " " + std::string(name)))
+                if (!isNew(JoinKey("repeated buffer ", desc.name, " ", name)))
                     continue;
                 const bool readWrite = count(BufferAccess::ShaderReadWrite) || (count(BufferAccess::ShaderRead) && count(BufferAccess::ShaderWrite));
                 const char* merged = readWrite ? "ShaderReadWrite" : count(BufferAccess::ShaderRead) ? "ShaderRead"
@@ -77,10 +77,10 @@ namespace mythril {
                 const GraphTexture texture = attachment.texDesc.texture;
                 if (!isDeclared(texture))
                     continue;
-                if (attachment.loadOp == LoadOp::LOAD && attachment.version == 0 && isNew("undefined load " + desc.name + " " + std::string(nameOf(texture))))
+                if (attachment.loadOp == LoadOp::LOAD && attachment.version == 0 && isNew(JoinKey("undefined load ", desc.name, " ", nameOf(texture))))
                     LOG_PASS(LogType::Suggestion, desc, "Loads graph texture '{}' before any pass writes it this frame. Use LoadOp::CLEAR or LoadOp::DONT_CARE.", nameOf(texture));
                 if (attachment.storeOp == StoreOp::STORE && !attachment.resolveTexDesc.has_value() && !consumedTextureVersions.contains(versionKey(IdOf(texture), attachment.version + 1)) &&
-                    isNew("unread store " + desc.name + " " + std::string(nameOf(texture))))
+                    isNew(JoinKey("unread store ", desc.name, " ", nameOf(texture))))
                     LOG_PASS(LogType::Suggestion, desc, "Stores graph texture '{}' but no pass reads what it writes. Use StoreOp::DONT_CARE, which also allows memoryless.", nameOf(texture));
             }
             for (const TransferOp& op: desc.transferOps) {
@@ -88,7 +88,7 @@ namespace mythril {
                 if (!upload || upload->bytes.size() > 65536 || rCtx.access(upload->dst).isMapped())
                     continue;
                 const std::string_view name = std::ranges::find(_buffers, upload->dst, &GraphBufferResource::handle)->debugName;
-                if (isNew("small upload " + desc.name + " " + std::string(name)))
+                if (isNew(JoinKey("small upload ", desc.name, " ", name)))
                     LOG_PASS(LogType::Suggestion, desc, "Uploads {} bytes (<= 64KB) to buffer '{}', use TransferBuilder::update instead for a faster (inline) operation!", upload->bytes.size(), name);
             }
         }
@@ -130,7 +130,7 @@ namespace mythril {
                 const bool declared = std::ranges::any_of(member.bufferDependencies, [&](const BufferDependencyDesc& dependency) {
                     return dependency.handle == graphStructure->handle && dependency.access == BufferAccess::AccelerationStructureRead;
                 });
-                if (!declared && isNew("undeclared structure " + member.name + " " + graphStructure->debugName))
+                if (!declared && isNew(JoinKey("undeclared structure ", member.name, " ", graphStructure->debugName)))
                     LOG_PASS(LogType::Warning, pass, "'{}' passes acceleration structure '{}' as '{}' of pipeline '{}' without declaring it, so nothing orders it after its build. Declare it with b.dependency.", member.name, graphStructure->debugName, field.varName, pipeline);
                 continue;
             }
@@ -143,7 +143,7 @@ namespace mythril {
                         it->second |= UseOf(field);
                     else
                         _debug->observedBufferUses.emplace_back(buffer.handle, UseOf(field));
-                    if (std::ranges::find(member.bufferDependencies, buffer.handle, &BufferDependencyDesc::handle) == member.bufferDependencies.end() && isNew("undeclared buffer " + member.name + " " + buffer.debugName))
+                    if (std::ranges::find(member.bufferDependencies, buffer.handle, &BufferDependencyDesc::handle) == member.bufferDependencies.end() && isNew(JoinKey("undeclared buffer ", member.name, " ", buffer.debugName)))
                         LOG_PASS(LogType::Warning, pass, "'{}' passes a pointer into buffer '{}' as '{}' of pipeline '{}' without declaring it, so nothing orders it. Declare the buffer.", member.name, buffer.debugName, field.varName, pipeline);
                     break;
                 }
@@ -163,7 +163,7 @@ namespace mythril {
                 const uint8_t use = UseOf(field);
                 _debug->observedUses[id] |= use;
                 dispatches.next[id] |= use;
-                if (!std::ranges::binary_search(member.sortedDeclaredTextures, id, {}, IdOf) && isNew("undeclared texture " + member.name + " " + std::string(nameOf(texture))))
+                if (!std::ranges::binary_search(member.sortedDeclaredTextures, id, {}, IdOf) && isNew(JoinKey("undeclared texture ", member.name, " ", nameOf(texture))))
                     LOG_PASS(LogType::Warning, pass, "'{}' passes graph texture '{}' as '{}' of pipeline '{}' without declaring it, so nothing orders or transitions it. Declare the texture.", member.name, nameOf(texture), field.varName, pipeline);
                 break;
             }
@@ -180,7 +180,7 @@ namespace mythril {
             const uint8_t before = it == dispatches.earlier.end() ? 0 : it->second & (kReadUse | kMayWrite);
             if (!now || !before || ((now | before) & kMayWrite) == 0)
                 continue;
-            if (isNew("unordered dispatch " + member.name))
+            if (isNew(JoinKey("unordered dispatch ", member.name)))
                 LOG_PASS(LogType::Warning, pass, "'{}' dispatches use '{}' after an earlier dispatch in the pass used it, and one of them may write it, but nothing orders dispatches in one pass. Move the dependent dispatch into its own pass.", member.name, nameOf(GraphTextureAccess::make(id)));
         }
         for (const auto& [id, use]: dispatches.next)
@@ -189,13 +189,13 @@ namespace mythril {
     }
     void RenderGraph::reportDepthBlockedMerges(const size_t passIdx) const {
         for (const uint32_t g: _debug->depthBlockedMerges) {
-            const CompiledPass& group = _compiledPasses[g];
-            const CompiledPass& next = _compiledPasses[g + 1];
+            const CompiledPass& group = _frame->compiledPasses[g];
+            const CompiledPass& next = _frame->compiledPasses[g + 1];
             const CompiledPass& depthless = group.depthAttachment.has_value() ? next : group;
             // a pipeline with fixed formats cannot draw in a scope with a depth attachment, so the merge is out of reach
-            if (&depthless != &_compiledPasses[passIdx] || _debug->drewFixedFormats)
+            if (&depthless != &_frame->compiledPasses[passIdx] || _debug->drewFixedFormats)
                 continue;
-            const std::string key = "merge blocked " + group.name + " " + next.name;
+            const std::string key = JoinKey("merge blocked ", group.name, " ", next.name);
             if (_debug->shownRecordFindings.insert(key).second)
                 LOG_PASS(LogType::Suggestion, next, "Runs right after '{}' and shares an attachment with it, but cannot share its rendering scope because of {}. Give '{}' the same depth attachment with LoadOp::LOAD to merge them.", group.name, kDepthOnOneBlocker, depthless.name);
         }
@@ -209,7 +209,7 @@ namespace mythril {
             if (it == _debug->observedUses.end())
                 continue;
             const std::string_view name = nameOf(dependency.texDesc.texture);
-            const std::string key = member.name + " " + std::string(name);
+            const std::string key = JoinKey(member.name, " ", name);
             const uint8_t use = it->second;
             switch (FindTextureUseMismatch(member.textureDependencies, dependency.texDesc.texture, use)) {
                 case UseMismatch::StorageAsSampled:
@@ -237,7 +237,7 @@ namespace mythril {
             if (it == _debug->observedBufferUses.end())
                 continue;
             const std::string_view name = std::ranges::find(_buffers, dependency.handle, &GraphBufferResource::handle)->debugName;
-            const std::string key = member.name + " " + std::string(name);
+            const std::string key = JoinKey(member.name, " ", name);
             switch (FindBufferUseMismatch(member.bufferDependencies, dependency.handle, it->second)) {
                 case UseMismatch::ReadDeclaredWritten:
                     if (isNew("read declared written " + key))

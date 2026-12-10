@@ -15,6 +15,7 @@
 #include <concepts>
 #include <cstddef>
 #include <memory>
+#include <memory_resource>
 #include <new>
 #include <ranges>
 #include <type_traits>
@@ -22,6 +23,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mythril {
@@ -64,14 +66,14 @@ namespace mythril {
     struct PooledTexture;
 
 
-    class PassArena {
+    class PassArena final : public std::pmr::memory_resource {
     public:
         PassArena() = default;
-        ~PassArena() { clear(); }
+        ~PassArena() override { clear(); }
         PassArena(const PassArena&) = delete;
         PassArena& operator=(const PassArena&) = delete;
-        PassArena(PassArena&&) noexcept = default;
-        PassArena& operator=(PassArena&&) noexcept = default;
+        PassArena(PassArena&&) = delete;
+        PassArena& operator=(PassArena&&) = delete;
 
         template<typename T>
         T& create() {
@@ -85,7 +87,9 @@ namespace mythril {
         std::span<const std::byte> copy(std::span<const std::byte> bytes);
         void clear();
     private:
-        void* allocate(size_t size, size_t align);
+        void* do_allocate(size_t size, size_t align) override;
+        void do_deallocate(void*, size_t, size_t) override {}
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
         struct Block {
             std::unique_ptr<std::byte[]> bytes;
             size_t size = 0;
@@ -279,7 +283,8 @@ namespace mythril {
 
     struct ScheduledPass {
         static constexpr uint32_t kCulled = UINT32_MAX;
-        std::string name;
+        // points into the graph's pass names, valid until its next reset
+        std::string_view name;
         PassDesc::Type type = PassDesc::Type::Graphics;
         QueueAffinity queue = QueueAffinity::Graphics;
         // per queue, a batch ends where another queue reads its work and a new one starts where it waits on another queue
@@ -374,7 +379,7 @@ namespace mythril {
         template<typename Data, typename Cmd, typename Builder, typename Setup, typename Execute>
         void addPass(const char* pName, Setup& setup, Execute& execute) {
             static_assert(std::is_convertible_v<Execute, void (*)(const Data&, Cmd&)>, "execute must not capture and must take (const Data&, Cmd&), put what it needs in Data from setup");
-            auto& bound = _arena.create<BoundPass<Data, Cmd>>();
+            auto& bound = arena().create<BoundPass<Data, Cmd>>();
             bound.invoke = &InvokePass<Data, Cmd>;
             bound.fn = execute;
             Builder builder{ *this, pName };
@@ -396,7 +401,7 @@ namespace mythril {
         void observeDispatch(const CompiledPass& pass, const PassMember& member) const;
         void reportObservedUses(const CompiledPass& pass, const PassMember& member) const;
         void reportDepthBlockedMerges(size_t passIdx) const;
-        void reportDeclarations(CTX& rCtx, const std::vector<uint32_t>& culled_order, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const;
+        void reportDeclarations(CTX& rCtx, std::span<const uint32_t> culledOrder, const std::vector<PassUses>& passUses, std::unordered_set<std::string>& findings) const;
 #endif
         void addTransferDesc(PassDesc&& desc);
 
@@ -404,7 +409,7 @@ namespace mythril {
         ResolvedTexture resolve(const CTX& rCtx, const CompiledPass& pass, const PassMember& member, GraphTexture texture) const;
         TextureArea resolveArea(const CTX& rCtx, const CompiledPass& pass, const PassMember& member, GraphTexture texture) const;
         void PerformBarrierTransitions(CommandBuffer& cmd, std::span<const CompiledImageBarrier> imageBarriers, std::span<const CompiledBufferBarrier> bufferBarriers);
-        void realizeDeclared(CTX& rCtx, const std::vector<uint32_t>& culledOrder, const std::vector<bool>& confined);
+        void realizeDeclared(CTX& rCtx, std::span<const uint32_t> culledOrder, const std::vector<bool>& confined);
         void RecordTransferOps(CommandBuffer& cmd, const CompiledPass& pass) const;
         void RecordReadback(CommandBuffer& cmd, const CompiledPass& pass, const ReadbackOp& op) const;
         void RecordImageUpload(CommandBuffer& cmd, const CompiledPass& pass, const ImageUploadOp& op) const;
@@ -435,6 +440,7 @@ namespace mythril {
         void planPassResources(const CTX& rCtx, const PassDesc& passDesc, CompiledPass& outPass) const;
         void planAttachments(const CTX& rCtx, const PassDesc& pass_desc, CompiledPass& outPass) const;
         void bindPass(CTX& rCtx, CompiledPass& pass) const;
+
         std::unordered_map<TextureHandle, TextureAccessCache> _resourceTrackers;
         std::unordered_map<BufferHandle, vkutil::BufferAccessTracker> _bufferTrackers;
         std::vector<GraphResource> _textures;
@@ -452,8 +458,6 @@ namespace mythril {
         std::vector<ExtentState> _extents{ ExtentState{} };
         // transfers and passes read the extents again while recording, so they must still match what compile allocated
         std::vector<ExtentState> _compiledExtents;
-        std::vector<PassDesc> _passDescriptions;
-        std::vector<CompiledPass> _compiledPasses;
 
         bool _hasCompiled = false;
 
@@ -464,7 +468,9 @@ namespace mythril {
         std::vector<ExternalUse> _externals;
 
         std::vector<PooledTexture> _transientPool;
-        PassArena _arena;
+        struct FrameData;
+        std::unique_ptr<FrameData> _frame;
+        PassArena& arena();
         // only DEBUG builds of the library create it, the layout stays the same whatever the consumer defines
         struct DebugState;
         std::unique_ptr<DebugState> _debug;

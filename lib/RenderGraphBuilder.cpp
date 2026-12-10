@@ -12,11 +12,9 @@
 #include <array>
 #include <bit>
 #include <memory_resource>
-#include <numeric>
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <queue>
 #include <ranges>
 
 #include "RenderGraphInternal.h"
@@ -36,19 +34,24 @@ namespace mythril {
 #ifdef DEBUG
     RenderGraph::RenderGraph(CTX& rCtx) :
         _pCtx(&rCtx),
+        _frame(std::make_unique<FrameData>()),
         _debug(std::make_unique<DebugState>()) {}
 #else
     RenderGraph::RenderGraph(CTX& rCtx) :
-        _pCtx(&rCtx) {}
+        _pCtx(&rCtx),
+        _frame(std::make_unique<FrameData>()) {}
 #endif
+    PassArena& RenderGraph::arena() {
+        return _frame->arena;
+    }
     RenderGraph::~RenderGraph() = default;
     RenderGraph::RenderGraph(RenderGraph&&) noexcept = default;
     RenderGraph& RenderGraph::operator=(RenderGraph&&) noexcept = default;
 
-    static bool IsBackBuffer(const std::vector<GraphResource>& textures, const GraphTexture texture) {
+    static bool IsBackBuffer(std::span<const GraphResource> textures, const GraphTexture texture) {
         return std::holds_alternative<SwapchainTexture>(ResourceOf(textures, texture).source);
     }
-    static TextureHandle ResolveHandle(const std::vector<GraphResource>& textures, const CTX& rCtx, const GraphTexture texture) {
+    static TextureHandle ResolveHandle(std::span<const GraphResource> textures, const CTX& rCtx, const GraphTexture texture) {
         const GraphResource& resource = ResourceOf(textures, texture);
         if (const auto* imported = std::get_if<ImportedTexture>(&resource.source))
             return imported->handle;
@@ -206,13 +209,13 @@ namespace mythril {
         ResourceOf(_textures, texture);
         if (_textureProducers.size() < _textures.size())
             _textureProducers.resize(_textures.size());
-        return UseVersion(_textureProducers[IdOf(texture)], static_cast<uint32_t>(_passDescriptions.size()), write);
+        return UseVersion(_textureProducers[IdOf(texture)], static_cast<uint32_t>(_frame->passDescriptions.size()), write);
     }
     uint32_t RenderGraph::useVersion(const GraphBuffer buffer, const bool write) {
         handleOf(buffer);
         if (_bufferProducers.size() < _buffers.size())
             _bufferProducers.resize(_buffers.size());
-        return UseVersion(_bufferProducers[GraphBufferAccess::index(buffer)], static_cast<uint32_t>(_passDescriptions.size()), write);
+        return UseVersion(_bufferProducers[GraphBufferAccess::index(buffer)], static_cast<uint32_t>(_frame->passDescriptions.size()), write);
     }
 
     void BasePassBuilder::dependency(const TextureDesc& texDesc, const TextureAccess access) {
@@ -306,9 +309,20 @@ namespace mythril {
         return { fixed, fixed };
     }
 
+    static PassDesc MakePassDesc(const char* name, const PassDesc::Type type, std::pmr::memory_resource* resource) {
+        return {
+            .name{ name, resource },
+            .type = type,
+            .transferOps{ resource },
+            .attachmentOperations{ resource },
+            .textureDependencyOperations{ resource },
+            .bufferDependencyOperations{ resource },
+        };
+    }
+
     BasePassBuilder::BasePassBuilder(RenderGraph& rGraph, const char* pName, const PassDesc::Type type) :
         _rGraph(rGraph),
-        _passSource(pName, type) {
+        _passSource(MakePassDesc(pName, type, &rGraph.arena())) {
         ASSERT_MSG(!_passSource.name.empty(), "A pass needs a non empty name.");
     }
 
@@ -344,7 +358,7 @@ namespace mythril {
         TextureDesc oneMip = dst;
         oneMip.baseLevel = dst.baseLevel.value_or(0);
         base.dependency(oneMip, TextureAccess::TransferWrite);
-        base._passSource.transferOps.emplace_back(ImageUploadOp{ oneMip, base._rGraph._arena.copy(bytes) });
+        base._passSource.transferOps.emplace_back(ImageUploadOp{ oneMip, base._rGraph.arena().copy(bytes) });
     }
     void TransferBuilder::generateMipmaps(const GraphTexture texture) {
         const uint32_t numMips = base._rGraph.mipCountOf(texture);
@@ -373,17 +387,17 @@ namespace mythril {
         ASSERT_PASS(bytes.size() % 4 == 0, base._passSource, "TransferBuilder::update size must be a multiple of 4 bytes.");
         ASSERT_PASS(dstOffset % 4 == 0, base._passSource, "TransferBuilder::update offset must be a multiple of 4 bytes.");
         base.dependency(buffer, BufferAccess::TransferWrite);
-        base._passSource.transferOps.emplace_back(UpdateOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph._arena.copy(bytes) });
+        base._passSource.transferOps.emplace_back(UpdateOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph.arena().copy(bytes) });
     }
     void TransferBuilder::upload(const GraphBuffer buffer, const HostBytes data, const size_t dstOffset) {
         const std::span<const std::byte> bytes = data.bytes;
         ASSERT_PASS(!bytes.empty(), base._passSource, "TransferBuilder::upload size must be greater than 0.");
         base.dependency(buffer, BufferAccess::TransferWrite);
-        base._passSource.transferOps.emplace_back(UploadOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph._arena.copy(bytes) });
+        base._passSource.transferOps.emplace_back(UploadOp{ base._rGraph.handleOf(buffer), dstOffset, base._rGraph.arena().copy(bytes) });
     }
 
     void RenderGraph::addPassDesc(PassDesc&& desc) {
-        _passDescriptions.push_back(std::move(desc));
+        _frame->passDescriptions.push_back(std::move(desc));
         _hasCompiled = false;
     }
     void RenderGraph::addTransferDesc(PassDesc&& desc) {
@@ -395,7 +409,7 @@ namespace mythril {
     }
 
     static constexpr size_t kArenaBlockSize = 64 * 1024;
-    void* PassArena::allocate(const size_t size, const size_t align) {
+    void* PassArena::do_allocate(const size_t size, const size_t align) {
         ASSERT_MSG(align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__, "pass data alignment {} is above the arena's {}.", align, __STDCPP_DEFAULT_NEW_ALIGNMENT__);
         for (; _block < _blocks.size(); ++_block, _offset = 0) {
             const size_t start = (_offset + align - 1) & ~(align - 1);
@@ -858,14 +872,14 @@ namespace mythril {
         return match->texture.handle();
     }
 
-    void RenderGraph::realizeDeclared(CTX& rCtx, const std::vector<uint32_t>& culledOrder, const std::vector<bool>& confined) {
+    void RenderGraph::realizeDeclared(CTX& rCtx, std::span<const uint32_t> culledOrder, const std::vector<bool>& confined) {
         std::vector<std::optional<TextureUses>> uses(_textures.size());
         const auto useOf = [&uses](const GraphTexture texture) -> TextureUses& {
             std::optional<TextureUses>& use = uses[IdOf(texture)];
             return use.has_value() ? *use : use.emplace();
         };
         for (const uint32_t pass_idx: culledOrder) {
-            const PassDesc& desc = _passDescriptions[pass_idx];
+            const PassDesc& desc = _frame->passDescriptions[pass_idx];
             ForEachTexture(desc, [&](const TextureUse& use) {
                 if (use.attachment)
                     useOf(use.texture).addAttachment();
@@ -903,9 +917,14 @@ namespace mythril {
     }
 
     struct PassResourceUse {
-        std::unordered_set<GraphTexture, GraphTextureHash> attachments;
-        std::unordered_map<GraphTexture, bool, GraphTextureHash> textures;
-        std::unordered_map<BufferHandle, bool> buffers;
+        explicit PassResourceUse(std::pmr::memory_resource* resource) :
+            attachments(resource),
+            textures(resource),
+            buffers(resource) {}
+
+        std::pmr::unordered_set<GraphTexture, GraphTextureHash> attachments;
+        std::pmr::unordered_map<GraphTexture, bool, GraphTextureHash> textures;
+        std::pmr::unordered_map<BufferHandle, bool> buffers;
 
         void add(const PassDesc& desc) {
             ForEachTexture(desc, [&](const TextureUse& use) {
@@ -919,8 +938,8 @@ namespace mythril {
         }
     };
 
-    static std::vector<GraphTexture> SortedDeclaredTextures(const PassDesc& desc) {
-        std::vector<GraphTexture> declared;
+    static std::pmr::vector<GraphTexture> SortedDeclaredTextures(const PassDesc& desc, std::pmr::memory_resource* resource) {
+        std::pmr::vector<GraphTexture> declared(resource);
         ForEachTexture(desc, [&](const TextureUse& use) {
             declared.push_back(use.texture);
         });
@@ -950,6 +969,10 @@ namespace mythril {
     }
 
     struct CompilingPass {
+        CompilingPass(CompiledPass&& compiled, std::pmr::memory_resource* resource) :
+            pass(std::move(compiled)),
+            use(resource) {}
+
         CompiledPass pass;
         PassResourceUse use;
     };
@@ -1024,7 +1047,7 @@ namespace mythril {
             continueAttachment(group.colorAttachments[i], next.colorAttachments[i]);
         if (group.depthAttachment.has_value())
             continueAttachment(*group.depthAttachment, *next.depthAttachment);
-        group.name += " + " + next.name;
+        group.name.append(" + ").append(next.name);
         std::ranges::move(next.members, std::back_inserter(group.members));
         std::ranges::move(next.exitBarriers, std::back_inserter(group.exitBarriers));
         PassResourceUse& groupUse = groupRecord.use;
@@ -1037,7 +1060,7 @@ namespace mythril {
         return true;
     }
 
-    static bool WritesOutsideGraph(const PassDesc& desc, const std::vector<GraphResource>& textures) {
+    static bool WritesOutsideGraph(const PassDesc& desc, std::span<const GraphResource> textures) {
         bool outsideWrite = false;
         ForEachTexture(desc, [&](const TextureUse& use) {
             outsideWrite |= use.write && !std::holds_alternative<DeclaredTexture>(ResourceOf(textures, use.texture).source);
@@ -1049,44 +1072,35 @@ namespace mythril {
         });
     }
 
-    static std::unordered_set<uint32_t> RootPasses(const std::vector<PassDesc>& pass_descs, const std::vector<GraphResource>& textures) {
-        std::unordered_set<uint32_t> sinkPasses;
-        for (uint32_t i = 0; i < pass_descs.size(); i++) {
-            if (pass_descs[i].sideEffect || WritesOutsideGraph(pass_descs[i], textures))
-                sinkPasses.insert(i);
-        }
-        return sinkPasses;
+    static bool IsSink(const PassDesc& pass, std::span<const GraphResource> textures) {
+        return pass.sideEffect || WritesOutsideGraph(pass, textures);
     }
 
-    std::vector<uint32_t> cull_unused_passes(
-        const std::vector<uint32_t>& topo_sorted_order,
-        const std::vector<std::unordered_set<uint32_t>>& predecessors,
-        const std::vector<PassDesc>& pass_descs,
-        const std::vector<GraphResource>& textures) {
-        const std::unordered_set<uint32_t> sinkPasses = RootPasses(pass_descs, textures);
-        // now reverse BFS
-        std::unordered_set<uint32_t> reachablePasses;
-        std::queue<uint32_t> worklist;
-        for (uint32_t sink: sinkPasses) {
-            worklist.push(sink);
-            reachablePasses.insert(sink);
+    std::vector<uint32_t> CullUnusedPasses(const PassMatrix& predecessors, std::span<const PassDesc> passes, std::span<const GraphResource> textures) {
+        const auto passCount = static_cast<uint32_t>(passes.size());
+        std::vector<bool> kept(passCount, false);
+        std::vector<uint32_t> pending;
+        const auto keep = [&](const uint32_t pass) {
+            if (kept[pass])
+                return;
+            kept[pass] = true;
+            pending.push_back(pass);
+        };
+        for (uint32_t pass = 0; pass < passCount; ++pass) {
+            if (IsSink(passes[pass], textures))
+                keep(pass);
         }
-        while (!worklist.empty()) {
-            const uint32_t node = worklist.front();
-            worklist.pop();
-            for (uint32_t pred: predecessors[node]) {
-                if (reachablePasses.insert(pred).second)
-                    worklist.push(pred);
-            }
+        while (!pending.empty()) {
+            const uint32_t pass = pending.back();
+            pending.pop_back();
+            ForEachPredecessor(predecessors, passCount, pass, keep);
         }
-        // filter sortedOrder while preserving order
-        std::vector<uint32_t> result;
-        result.reserve(reachablePasses.size());
-        for (uint32_t passIdx: topo_sorted_order) {
-            if (reachablePasses.contains(passIdx))
-                result.push_back(passIdx);
+        std::vector<uint32_t> keptInOrder;
+        for (uint32_t pass = 0; pass < passCount; ++pass) {
+            if (kept[pass])
+                keptInOrder.push_back(pass);
         }
-        return result;
+        return keptInOrder;
     }
 
     static bool UsesBackBuffer(const CompiledPass& pass) {
@@ -1099,7 +1113,7 @@ namespace mythril {
             return std::holds_alternative<Op>(op);
         });
     }
-    QueueNeed QueueNeedOf(const PassDesc& pass, const std::vector<GraphResource>& textures) {
+    QueueNeed QueueNeedOf(const PassDesc& pass, std::span<GraphResource> textures) {
         // a build records on a compute capable queue, the transfer queue cannot run it
         const PassDesc::Type type = pass.type == PassDesc::Type::Transfer && HasOp<AccelerationStructureBuildOp>(pass) ? PassDesc::Type::Compute : pass.type;
         if (pass.type == PassDesc::Type::Graphics)
@@ -1121,7 +1135,7 @@ namespace mythril {
 #ifdef DEBUG
         ASSERT_MSG(_debug, "RenderGraph::compile called on a moved-from graph.");
 #endif
-        this->_compiledPasses.clear();
+        this->_frame->compiledPasses.clear();
         _compiledExtents = _extents;
         std::erase_if(_resourceTrackers, [&rCtx](const auto& entry) {
             return rCtx._texturePool.get(entry.first) == nullptr;
@@ -1135,19 +1149,17 @@ namespace mythril {
         }
 
         std::vector<PassUses> passUses;
-        passUses.reserve(_passDescriptions.size());
-        for (const PassDesc& desc: _passDescriptions)
+        passUses.reserve(_frame->passDescriptions.size());
+        for (const PassDesc& desc: _frame->passDescriptions)
             passUses.push_back(UsesOf(desc));
         const PassEdges edges = BuildPassEdges(passUses, _textures.size(), _buffers.size());
-        std::vector<uint32_t> declaration_order(this->_passDescriptions.size());
-        std::iota(declaration_order.begin(), declaration_order.end(), 0u);
-        const std::vector<uint32_t> culled_order = cull_unused_passes(declaration_order, edges.data, _passDescriptions, _textures);
+        const std::vector<uint32_t> culledOrder = CullUnusedPasses(edges.data, _frame->passDescriptions, _textures);
 #ifdef DEBUG
         std::unordered_set<std::string> findings;
         const auto isNew = [&](const std::string& key) {
             return findings.insert(key).second && !_debug->findings.contains(key);
         };
-        reportDeclarations(rCtx, culled_order, passUses, findings);
+        reportDeclarations(rCtx, culledOrder, passUses, findings);
 #endif
 
         const AsyncQueues available{
@@ -1172,51 +1184,52 @@ namespace mythril {
             return queue;
         };
 
-        std::vector<CompilingPass> records;
-        records.reserve(culled_order.size());
+        std::pmr::memory_resource* const frameMemory = &_frame->arena;
+        std::pmr::vector<CompilingPass> records(frameMemory);
+        records.reserve(culledOrder.size());
         constexpr uint32_t kUnscheduled = UINT32_MAX;
-        std::vector<uint32_t> descToNode(this->_passDescriptions.size(), kUnscheduled);
-        for (const uint32_t pass_idx: culled_order) {
-            const PassDesc& pass_desc = this->_passDescriptions[pass_idx];
-            descToNode[pass_idx] = static_cast<uint32_t>(records.size());
-            CompiledPass compiled_pass;
-            compiled_pass.name = pass_desc.name;
-            compiled_pass.queue = queueOf(pass_desc);
-            compiled_pass.type = pass_desc.type;
-            if (pass_desc.execute) {
-                compiled_pass.members.emplace_back(pass_desc.name, pass_desc.execute, SortedDeclaredTextures(pass_desc), pass_desc.textureDependencyOperations, pass_desc.bufferDependencyOperations);
+        std::vector<uint32_t> descToNode(this->_frame->passDescriptions.size(), kUnscheduled);
+        for (const uint32_t passIdx: culledOrder) {
+            const PassDesc& passDesc = this->_frame->passDescriptions[passIdx];
+            descToNode[passIdx] = static_cast<uint32_t>(records.size());
+            CompiledPass compiledPass(frameMemory);
+            compiledPass.name = passDesc.name;
+            compiledPass.queue = queueOf(passDesc);
+            compiledPass.type = passDesc.type;
+            if (passDesc.execute) {
+                compiledPass.members.emplace_back(passDesc.name, passDesc.execute, SortedDeclaredTextures(passDesc, frameMemory), passDesc.textureDependencyOperations, passDesc.bufferDependencyOperations);
             }
-            compiled_pass.transferOps = pass_desc.transferOps;
-            compiled_pass.layerCount = pass_desc.layerCount;
-            compiled_pass.viewMask = pass_desc.viewMask;
+            compiledPass.transferOps.assign(passDesc.transferOps.begin(), passDesc.transferOps.end());
+            compiledPass.layerCount = passDesc.layerCount;
+            compiledPass.viewMask = passDesc.viewMask;
 
-            planPassResources(rCtx, pass_desc, compiled_pass);
-            planAttachments(rCtx, pass_desc, compiled_pass);
+            planPassResources(rCtx, passDesc, compiledPass);
+            planAttachments(rCtx, passDesc, compiledPass);
             // execute submits this frame with the timeline value frame number + 1
-            for (const BufferDependencyDesc& dependency: pass_desc.bufferDependencyOperations)
+            for (const BufferDependencyDesc& dependency: passDesc.bufferDependencyOperations)
                 rCtx.access(dependency.handle)._graphTimelineValue = rCtx.getCurrentFrameNumber() + 1;
 
-            CompilingPass& record = records.emplace_back(std::move(compiled_pass));
-            record.use.add(pass_desc);
-            record.pass.descIndices.push_back(pass_idx);
+            CompilingPass& record = records.emplace_back(std::move(compiledPass), frameMemory);
+            record.use.add(passDesc);
+            record.pass.descIndices.push_back(passIdx);
         }
 
         std::vector<ScheduleNode> nodes(records.size());
         for (uint32_t node = 0; node < records.size(); ++node) {
-            const uint32_t pass_idx = culled_order[node];
-            for (const uint32_t pred: edges.order[pass_idx]) {
+            const uint32_t passIdx = culledOrder[node];
+            ForEachPredecessor(edges.order, edges.passCount, passIdx, [&](const uint32_t pred) {
                 if (descToNode[pred] != kUnscheduled)
                     nodes[node].predecessors.push_back(descToNode[pred]);
-            }
+            });
             const CompiledPass& pass = records[node].pass;
             nodes[node].async = pass.queue != QueueAffinity::Graphics;
             nodes[node].renders = !pass.colorAttachments.empty() || pass.depthAttachment.has_value();
         }
         for (uint32_t node = 0; node < records.size(); ++node) {
-            for (const uint32_t pred: edges.data[culled_order[node]]) {
+            ForEachPredecessor(edges.data, edges.passCount, culledOrder[node], [&](const uint32_t pred) {
                 if (descToNode[pred] != kUnscheduled && nodes[descToNode[pred]].async)
                     nodes[node].readsAsync = true;
-            }
+            });
         }
         const ScheduleResult scheduled = SchedulePasses(std::span<const ScheduleNode>(nodes), [&](const std::span<const uint32_t> group, const uint32_t candidate) {
             return TryMergeInto(records[group.front()], records[candidate]);
@@ -1226,8 +1239,8 @@ namespace mythril {
 #ifdef DEBUG
         const bool logMerges = !_debug->hasReportedCompile;
 #endif
-        std::vector<uint32_t> descToCompiled(this->_passDescriptions.size(), kUnscheduled);
-        this->_compiledPasses.reserve(scheduled.groups.size());
+        std::vector<uint32_t> descToCompiled(this->_frame->passDescriptions.size(), kUnscheduled);
+        this->_frame->compiledPasses.reserve(scheduled.groups.size());
 #ifdef DEBUG
         _debug->depthBlockedMerges.clear();
         for (size_t g = 0; g + 1 < scheduled.groups.size(); ++g) {
@@ -1241,25 +1254,25 @@ namespace mythril {
             const char* blocker = MergeBlocker(group, next);
             if (blocker == kDepthOnOneBlocker)
                 _debug->depthBlockedMerges.push_back(static_cast<uint32_t>(g));
-            else if (blocker && blocker != kMemberHazardBlocker && isNew("merge blocked " + group.pass.name + " " + next.pass.name))
+            else if (blocker && blocker != kMemberHazardBlocker && isNew(JoinKey("merge blocked ", group.pass.name, " ", next.pass.name)))
                 LOG_PASS(LogType::Suggestion, next.pass, "Runs right after '{}' and shares an attachment with it, but cannot share its rendering scope because of {}.", group.pass.name, blocker);
         }
 #endif
         for (const std::vector<uint32_t>& group: scheduled.groups) {
             CompilingPass& record = records[group.front()];
-            for (const uint32_t pass_idx: record.pass.descIndices)
-                descToCompiled[pass_idx] = static_cast<uint32_t>(this->_compiledPasses.size());
+            for (const uint32_t passIdx: record.pass.descIndices)
+                descToCompiled[passIdx] = static_cast<uint32_t>(this->_frame->compiledPasses.size());
 #ifdef DEBUG
             if (logMerges && record.pass.members.size() > 1)
                 LOG_PASS(LogType::Info, record.pass, "Merged {} passes into one rendering scope.", record.pass.members.size());
 #endif
-            this->_compiledPasses.push_back(std::move(record.pass));
+            this->_frame->compiledPasses.push_back(std::move(record.pass));
         }
 #ifdef DEBUG
         {
             std::unordered_map<std::string, std::vector<VkImageLayout>> layouts;
             std::vector<std::string> order;
-            for (const CompiledPass& pass: this->_compiledPasses) {
+            for (const CompiledPass& pass: this->_frame->compiledPasses) {
                 for (const CompiledImageBarrier& barrier: pass.imageBarriers) {
                     if (barrier.isSwapchain)
                         continue;
@@ -1288,7 +1301,7 @@ namespace mythril {
         }
 #endif
 
-        if (const auto presenter = std::ranges::find_if(this->_compiledPasses | std::views::reverse, UsesBackBuffer); presenter != this->_compiledPasses.rend()) {
+        if (const auto presenter = std::ranges::find_if(this->_frame->compiledPasses | std::views::reverse, UsesBackBuffer); presenter != this->_frame->compiledPasses.rend()) {
             const GraphTexture backBuffer = std::ranges::find_if(presenter->imageBarriers, &CompiledImageBarrier::isSwapchain)->resource;
             presenter->exitBarriers.push_back({
                 .resource = backBuffer,
@@ -1302,12 +1315,12 @@ namespace mythril {
             });
         }
         planExternal(rCtx);
-        const std::vector<bool> confined = ConfinedToOneScope(this->_compiledPasses, this->_textures.size());
-        realizeDeclared(rCtx, culled_order, confined);
-        for (CompiledPass& pass: this->_compiledPasses)
+        const std::vector<bool> confined = ConfinedToOneScope(this->_frame->compiledPasses, this->_textures.size());
+        realizeDeclared(rCtx, culledOrder, confined);
+        for (CompiledPass& pass: this->_frame->compiledPasses)
             bindPass(rCtx, pass);
 #ifdef DEBUG
-        for (const CompiledPass& pass: this->_compiledPasses) {
+        for (const CompiledPass& pass: this->_frame->compiledPasses) {
             const auto validate = [&](const AttachmentInfo& attachment) {
                 if (attachment.isSwapchainImage)
                     return;
@@ -1321,38 +1334,38 @@ namespace mythril {
         }
 #endif
 
-        std::vector<std::vector<uint32_t>> compiledPredecessors(this->_compiledPasses.size());
+        std::vector<std::vector<uint32_t>> compiledPredecessors(this->_frame->compiledPasses.size());
         std::vector<QueueAffinity> queues;
-        queues.reserve(this->_compiledPasses.size());
-        for (uint32_t compiled_idx = 0; compiled_idx < this->_compiledPasses.size(); ++compiled_idx) {
-            queues.push_back(this->_compiledPasses[compiled_idx].queue);
-            std::vector<uint32_t>& preds = compiledPredecessors[compiled_idx];
-            for (const uint32_t pass_idx: this->_compiledPasses[compiled_idx].descIndices) {
-                for (const uint32_t pred: edges.order[pass_idx]) {
+        queues.reserve(this->_frame->compiledPasses.size());
+        for (uint32_t compiledIdx = 0; compiledIdx < this->_frame->compiledPasses.size(); ++compiledIdx) {
+            queues.push_back(this->_frame->compiledPasses[compiledIdx].queue);
+            std::vector<uint32_t>& preds = compiledPredecessors[compiledIdx];
+            for (const uint32_t passIdx: this->_frame->compiledPasses[compiledIdx].descIndices) {
+                ForEachPredecessor(edges.order, edges.passCount, passIdx, [&](const uint32_t pred) {
                     const uint32_t compiled_pred = descToCompiled[pred];
-                    if (compiled_pred != kUnscheduled && compiled_pred != compiled_idx && std::ranges::find(preds, compiled_pred) == preds.end())
+                    if (compiled_pred != kUnscheduled && compiled_pred != compiledIdx && std::ranges::find(preds, compiled_pred) == preds.end())
                         preds.push_back(compiled_pred);
-                }
+                });
             }
         }
         const std::vector<BatchSlot> batches = SplitBatches(queues, compiledPredecessors);
         this->_scheduleView.clear();
-        for (uint32_t compiled_idx = 0; compiled_idx < this->_compiledPasses.size(); ++compiled_idx) {
-            CompiledPass& pass = this->_compiledPasses[compiled_idx];
-            pass.batch = batches[compiled_idx].batch;
-            pass.batchWaits = batches[compiled_idx].waits;
-            for (const uint32_t pass_idx: pass.descIndices)
+        for (uint32_t compiledIdx = 0; compiledIdx < this->_frame->compiledPasses.size(); ++compiledIdx) {
+            CompiledPass& pass = this->_frame->compiledPasses[compiledIdx];
+            pass.batch = batches[compiledIdx].batch;
+            pass.batchWaits = batches[compiledIdx].waits;
+            for (const uint32_t passIdx: pass.descIndices)
                 this->_scheduleView.push_back({
-                    .name = _passDescriptions[pass_idx].name,
-                    .type = _passDescriptions[pass_idx].type,
+                    .name = _frame->passDescriptions[passIdx].name,
+                    .type = _frame->passDescriptions[passIdx].type,
                     .queue = pass.queue,
                     .batch = pass.batch,
-                    .mergeGroup = compiled_idx,
+                    .mergeGroup = compiledIdx,
                 });
         }
-        for (uint32_t pass_idx = 0; pass_idx < _passDescriptions.size(); ++pass_idx) {
-            const PassDesc& desc = _passDescriptions[pass_idx];
-            if (descToCompiled[pass_idx] == kUnscheduled)
+        for (uint32_t passIdx = 0; passIdx < _frame->passDescriptions.size(); ++passIdx) {
+            const PassDesc& desc = _frame->passDescriptions[passIdx];
+            if (descToCompiled[passIdx] == kUnscheduled)
                 this->_scheduleView.push_back({
                     .name = desc.name,
                     .type = desc.type,
@@ -1361,8 +1374,8 @@ namespace mythril {
                 });
         }
         if (planOwnership(rCtx)) {
-            realizeDeclared(rCtx, culled_order, confined);
-            for (CompiledPass& pass: this->_compiledPasses)
+            realizeDeclared(rCtx, culledOrder, confined);
+            for (CompiledPass& pass: this->_frame->compiledPasses)
                 bindPass(rCtx, pass);
             const bool replanned = planOwnership(rCtx);
             ASSERT_MSG(!replanned, "A concurrent graph texture still needed an ownership transfer.");
@@ -1371,25 +1384,25 @@ namespace mythril {
         for (const OwnershipTransfer& transfer: _transfers) {
             if (transfer.acquirePass == OwnershipTransfer::kFrameEnd)
                 continue;
-            const CompiledPass& consumer = this->_compiledPasses[transfer.acquirePass];
+            const CompiledPass& consumer = this->_frame->compiledPasses[transfer.acquirePass];
             const std::string_view name = nameOf(consumer.imageBarriers[transfer.acquireBarrier].resource);
-            if (isNew("family change " + consumer.name + " " + std::string(name)))
+            if (isNew(JoinKey("family change ", consumer.name, " ", name)))
                 LOG_PASS(LogType::Suggestion, consumer, "Takes graph texture '{}' from another queue family and keeps its contents, which costs an ownership transfer every frame. If it does not need the old contents, write it first or use LoadOp::CLEAR or DONT_CARE.", name);
         }
         const std::vector<bool> overlaps = HasIndependentMainWork(queues, compiledPredecessors);
-        for (uint32_t compiled_idx = 0; compiled_idx < this->_compiledPasses.size(); ++compiled_idx) {
-            const CompiledPass& pass = this->_compiledPasses[compiled_idx];
-            if (pass.queue != QueueAffinity::Graphics && !overlaps[compiled_idx] && isNew("no overlap " + pass.name))
+        for (uint32_t compiledIdx = 0; compiledIdx < this->_frame->compiledPasses.size(); ++compiledIdx) {
+            const CompiledPass& pass = this->_frame->compiledPasses[compiledIdx];
+            if (pass.queue != QueueAffinity::Graphics && !overlaps[compiledIdx] && isNew(JoinKey("no overlap ", pass.name)))
                 LOG_PASS(LogType::Suggestion, pass, "Is async() but every main pass runs before or after it, so it adds queue sync and overlaps nothing. Remove async(), or give main work that does not depend on it.");
         }
-        for (uint32_t compiled_idx = 0; compiled_idx < this->_compiledPasses.size(); ++compiled_idx) {
-            const CompiledPass& consumer = this->_compiledPasses[compiled_idx];
+        for (uint32_t compiledIdx = 0; compiledIdx < this->_frame->compiledPasses.size(); ++compiledIdx) {
+            const CompiledPass& consumer = this->_frame->compiledPasses[compiledIdx];
             if (consumer.queue != QueueAffinity::Graphics || consumer.batch < 2 || !isNew("main split"))
                 continue;
             for (size_t r = 1; r < kQueueCount; ++r) {
                 if (consumer.batchWaits[r] == BatchSlot::kNone)
                     continue;
-                const auto producer = std::ranges::find_if(this->_compiledPasses | std::views::take(compiled_idx) | std::views::reverse, [&](const CompiledPass& p) {
+                const auto producer = std::ranges::find_if(this->_frame->compiledPasses | std::views::take(compiledIdx) | std::views::reverse, [&](const CompiledPass& p) {
                     return static_cast<size_t>(p.queue) == r && p.batch == consumer.batchWaits[r];
                 });
                 LOG_PASS(LogType::Suggestion, consumer, "Waits on async pass '{}' and splits the main queue into a third batch this frame. Each split adds a submit and a semaphore wait, move the async work earlier or its consumer later.", producer->name);
@@ -1442,13 +1455,13 @@ namespace mythril {
         const auto familyOf = [&](const CompiledPass& pass) {
             return ImmOf(rCtx, pass.queue).getQueueFamilyIndex();
         };
-        if (std::ranges::none_of(_compiledPasses, [&](const CompiledPass& pass) {
+        if (std::ranges::none_of(_frame->compiledPasses, [&](const CompiledPass& pass) {
                 return familyOf(pass) != graphicsFamily;
             }))
             return false;
         std::vector<OwnershipPass> passes;
-        passes.reserve(_compiledPasses.size());
-        for (const CompiledPass& pass: _compiledPasses) {
+        passes.reserve(_frame->compiledPasses.size());
+        for (const CompiledPass& pass: _frame->compiledPasses) {
             OwnershipPass& owned = passes.emplace_back(OwnershipPass{ familyOf(pass), {} });
             for (uint32_t b = 0; b < pass.imageBarriers.size(); ++b) {
                 const CompiledImageBarrier& barrier = pass.imageBarriers[b];
@@ -1459,16 +1472,16 @@ namespace mythril {
         OwnershipPlan plan = PlanOwnership(passes, graphicsFamily);
 #ifdef DEBUG
         for (const auto& [pass, barrier]: plan.conflicts)
-            ASSERT_PASS(false, _compiledPasses[pass], "uses graph texture '{}' on another queue family than an overlapping but differently shaped range of it. Declare the same mip and layer ranges on both families.", nameOf(_compiledPasses[pass].imageBarriers[barrier].resource));
+            ASSERT_PASS(false, _frame->compiledPasses[pass], "uses graph texture '{}' on another queue family than an overlapping but differently shaped range of it. Declare the same mip and layer ranges on both families.", nameOf(_frame->compiledPasses[pass].imageBarriers[barrier].resource));
 #endif
 
         // the waits each pass's batch has, a release must be in a batch its acquire waits on
-        std::vector<std::array<uint32_t, kQueueCount>> waitsOf(_compiledPasses.size());
+        std::vector<std::array<uint32_t, kQueueCount>> waitsOf(_frame->compiledPasses.size());
         std::array<uint32_t, kQueueCount> batchOf{};
         batchOf.fill(BatchSlot::kNone);
         std::array<std::array<uint32_t, kQueueCount>, kQueueCount> current{};
-        for (uint32_t i = 0; i < _compiledPasses.size(); ++i) {
-            const CompiledPass& pass = _compiledPasses[i];
+        for (uint32_t i = 0; i < _frame->compiledPasses.size(); ++i) {
+            const CompiledPass& pass = _frame->compiledPasses[i];
             const auto q = static_cast<size_t>(pass.queue);
             if (batchOf[q] != pass.batch) {
                 batchOf[q] = pass.batch;
@@ -1481,11 +1494,11 @@ namespace mythril {
         for (const OwnershipTransfer& transfer: plan.transfers) {
             if (transfer.releasePass == OwnershipTransfer::kFrameStart || transfer.acquirePass == OwnershipTransfer::kFrameEnd)
                 continue;
-            const CompiledPass& producer = _compiledPasses[transfer.releasePass];
+            const CompiledPass& producer = _frame->compiledPasses[transfer.releasePass];
             const uint32_t waited = waitsOf[transfer.acquirePass][static_cast<size_t>(producer.queue)];
             if (waited != BatchSlot::kNone && waited >= producer.batch)
                 continue;
-            const CompiledPass& consumer = _compiledPasses[transfer.acquirePass];
+            const CompiledPass& consumer = _frame->compiledPasses[transfer.acquirePass];
             const GraphTexture resource = consumer.imageBarriers[transfer.acquireBarrier].resource;
             auto* declared = std::get_if<DeclaredTexture>(&_textures[IdOf(resource)].source);
             ASSERT_PASS(declared != nullptr, consumer, "and '{}' read imported texture '{}' on different queue families with no order between them, and an exclusive texture belongs to one family at a time. Create it with TextureSpec::concurrent, or make one pass depend on the other.", producer.name, nameOf(resource));
@@ -1501,18 +1514,18 @@ namespace mythril {
             return true;
 
         for (const auto& [pass, barrier]: plan.discards)
-            _compiledPasses[pass].imageBarriers[barrier].discardContents = true;
+            _frame->compiledPasses[pass].imageBarriers[barrier].discardContents = true;
         _transfers = std::move(plan.transfers);
         for (uint32_t t = 0; t < _transfers.size(); ++t) {
             const OwnershipTransfer& transfer = _transfers[t];
             if (transfer.releasePass == OwnershipTransfer::kFrameStart)
                 _frameStartReleases.push_back(t);
             else
-                _compiledPasses[transfer.releasePass].releases.push_back(t);
+                _frame->compiledPasses[transfer.releasePass].releases.push_back(t);
             if (transfer.acquirePass == OwnershipTransfer::kFrameEnd)
                 _frameEndAcquires.push_back(t);
             else
-                _compiledPasses[transfer.acquirePass].acquires.push_back(t);
+                _frame->compiledPasses[transfer.acquirePass].acquires.push_back(t);
         }
         return false;
     }
@@ -1552,8 +1565,8 @@ namespace mythril {
 #ifdef DEBUG
             const std::string_view name = use.texture.valid() ? nameOf(use.texture) : std::string_view(std::ranges::find(_buffers, use.buffer, &GraphBufferResource::handle)->debugName);
 #endif
-            for (uint32_t c = 0; c < _compiledPasses.size(); ++c) {
-                const CompiledPass& pass = _compiledPasses[c];
+            for (uint32_t c = 0; c < _frame->compiledPasses.size(); ++c) {
+                const CompiledPass& pass = _frame->compiledPasses[c];
                 const bool uses = use.texture.valid() ? std::ranges::any_of(pass.imageBarriers, [&](const CompiledImageBarrier& b) {
                     return IdOf(b.resource) == IdOf(use.texture);
                 })
@@ -1570,12 +1583,12 @@ namespace mythril {
             if (use.first == ExternalUse::kUnused)
                 continue;
             const bool releasesTexture = use.texture.valid() && use.access.ownerFamily != VK_QUEUE_FAMILY_IGNORED && use.access.ownerFamily != graphicsFamily;
-            ASSERT_PASS(!releasesTexture || use.access.exitLayout != VK_IMAGE_LAYOUT_UNDEFINED, _compiledPasses[use.last], "gives '{}' back to family {} at the end of the frame, which needs an exitLayout.", name, use.access.ownerFamily);
-            _compiledPasses[use.first].externalEntries.push_back(e);
-            _compiledPasses[use.last].externalExits.push_back(e);
+            ASSERT_PASS(!releasesTexture || use.access.exitLayout != VK_IMAGE_LAYOUT_UNDEFINED, _frame->compiledPasses[use.last], "gives '{}' back to family {} at the end of the frame, which needs an exitLayout.", name, use.access.ownerFamily);
+            _frame->compiledPasses[use.first].externalEntries.push_back(e);
+            _frame->compiledPasses[use.last].externalExits.push_back(e);
             if (use.texture.valid() && use.access.exitLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
                 const TextureShape shape = shapeOf(rCtx, use.texture);
-                _compiledPasses[use.last].exitBarriers.push_back({
+                _frame->compiledPasses[use.last].exitBarriers.push_back({
                     .resource = use.texture,
                     .range = { 0, shape.numMips, 0, shape.numLayers },
                     .dstLayout = use.access.exitLayout,
@@ -1643,7 +1656,7 @@ namespace mythril {
 
     void RenderGraph::recordRelease(CommandBuffer& cmd, OwnershipTransfer& transfer) {
         const bool returns = transfer.acquirePass == OwnershipTransfer::kFrameEnd;
-        const CompiledImageBarrier& target = returns ? _compiledPasses[transfer.releasePass].imageBarriers[transfer.releaseBarrier] : _compiledPasses[transfer.acquirePass].imageBarriers[transfer.acquireBarrier];
+        const CompiledImageBarrier& target = returns ? _frame->compiledPasses[transfer.releasePass].imageBarriers[transfer.releaseBarrier] : _frame->compiledPasses[transfer.acquirePass].imageBarriers[transfer.acquireBarrier];
         AllocatedTexture& texture = cmd._ctx->access(target.handle);
         TextureAccessCache& cache = TrackerOf(_resourceTrackers, texture, target.handle);
         StageAccess src{};
@@ -1668,7 +1681,7 @@ namespace mythril {
 
     void RenderGraph::recordAcquire(CommandBuffer& cmd, const OwnershipTransfer& transfer) {
         const bool returns = transfer.acquirePass == OwnershipTransfer::kFrameEnd;
-        const CompiledImageBarrier& target = returns ? _compiledPasses[transfer.releasePass].imageBarriers[transfer.releaseBarrier] : _compiledPasses[transfer.acquirePass].imageBarriers[transfer.acquireBarrier];
+        const CompiledImageBarrier& target = returns ? _frame->compiledPasses[transfer.releasePass].imageBarriers[transfer.releaseBarrier] : _frame->compiledPasses[transfer.acquirePass].imageBarriers[transfer.acquireBarrier];
         const StageAccess dst = returns ? StageAccess{
             .stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             .access = VK_ACCESS_2_NONE,
@@ -1778,9 +1791,8 @@ namespace mythril {
     }
 
     void RenderGraph::reset() {
-        _passDescriptions.clear();
-        _compiledPasses.clear();
-        _arena.clear();
+        _frame->passDescriptions.clear();
+        _frame->reset();
         for (std::vector<uint32_t>& producers: _textureProducers)
             producers.clear();
         for (std::vector<uint32_t>& producers: _bufferProducers)
@@ -1939,7 +1951,7 @@ namespace mythril {
         const auto stage = [&](const size_t bytes) {
             stagedBytes += vkutil::GetAlignedSize(static_cast<uint32_t>(bytes), StagingDevice::kStagingBufferAlignment);
         };
-        for (const CompiledPass& pass: _compiledPasses) {
+        for (const CompiledPass& pass: _frame->compiledPasses) {
             for (const TransferOp& op: pass.transferOps) {
                 if (const auto* image = std::get_if<ImageUploadOp>(&op))
                     stage(image->bytes.size());
@@ -2010,7 +2022,7 @@ namespace mythril {
     }
 
     void RenderGraph::recordPass(FrameLanes& lanes, PassTimestamps& stamps, const size_t passIdx, const bool presents) {
-        CompiledPass& pass = _compiledPasses[passIdx];
+        CompiledPass& pass = _frame->compiledPasses[passIdx];
         const auto q = static_cast<size_t>(pass.queue);
         const bool isGraphics = pass.type == PassDesc::Type::Graphics;
         CommandBuffer& cmd = lanes.open(pass);
@@ -2045,7 +2057,7 @@ namespace mythril {
     }
 
     bool RenderGraph::hostReadsMappedBuffers(const CTX& rCtx) const {
-        return std::ranges::any_of(_compiledPasses, [&](const CompiledPass& pass) {
+        return std::ranges::any_of(_frame->compiledPasses, [&](const CompiledPass& pass) {
             return std::ranges::any_of(pass.bufferBarriers, [&](const CompiledBufferBarrier& b) {
                 return (b.dstMask.access & vkutil::kWriteAccess) && rCtx.view(b.handle).isMapped();
             });
@@ -2090,7 +2102,7 @@ namespace mythril {
 #ifdef DEBUG
         ASSERT_MSG(_debug, "RenderGraph::execute called on a moved-from graph.");
 #endif
-        const bool presents = std::ranges::any_of(_compiledPasses, UsesBackBuffer);
+        const bool presents = std::ranges::any_of(_frame->compiledPasses, UsesBackBuffer);
         CommandBuffer* acquired = rCtx.acquireCommand(presents);
         // out of date, the swapchain is marked dirty and this frame is dropped
         if (!acquired)
@@ -2101,7 +2113,7 @@ namespace mythril {
         // main records into the CTX's command buffer, pipeline creation reads its active pass
         FrameLanes lanes(rCtx, acquired);
         recordFrameStart(lanes);
-        for (size_t passIdx = 0; passIdx < _compiledPasses.size(); ++passIdx)
+        for (size_t passIdx = 0; passIdx < _frame->compiledPasses.size(); ++passIdx)
             recordPass(lanes, stamps, passIdx, presents);
         recordFrameEnd(lanes);
         return rCtx.submitCommand(lanes.main(), presents);

@@ -7,6 +7,7 @@
 #include "Objects.h"
 
 #include <cstddef>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <string>
@@ -312,14 +313,13 @@ namespace mythril {
             Transfer,
             RayTracing
         };
-        // these first three members are sent straight over to PassCompiled
-        std::string name;
+        std::pmr::string name;
         Type type{};
         const PassExecute* execute = nullptr;
-        std::vector<TransferOp> transferOps;
-        std::vector<AttachmentDesc> attachmentOperations;
-        std::vector<TextureDependencyDesc> textureDependencyOperations;
-        std::vector<BufferDependencyDesc> bufferDependencyOperations;
+        std::pmr::vector<TransferOp> transferOps;
+        std::pmr::vector<AttachmentDesc> attachmentOperations;
+        std::pmr::vector<TextureDependencyDesc> textureDependencyOperations;
+        std::pmr::vector<BufferDependencyDesc> bufferDependencyOperations;
         uint32_t layerCount = 1;
         uint32_t viewMask = 0;
         // the queue comes from the pass kind at compile, async only asks for one
