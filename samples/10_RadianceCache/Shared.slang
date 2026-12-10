@@ -5,6 +5,13 @@ struct DrawData {
     uint pad[3];
 }
 
+struct DrawBounds {
+    float3 center;
+    float pad0;
+    float3 extent;
+    float pad1;
+};
+
 struct Vertex {
     float3 position;
     float uv_x;

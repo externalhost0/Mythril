@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -60,6 +61,7 @@ struct LoadedScene {
     std::vector<shaders::Material> materials;
     std::vector<std::array<int32_t, static_cast<size_t>(MaterialTexture::Count)>> materialImages;
     std::vector<shaders::DrawData> draws;
+    std::vector<shaders::DrawBounds> bounds;
     std::vector<VkDrawIndexedIndirectCommand> commands;
     uint32_t opaqueCommandCount = 0;
     std::vector<TextureRequest> textures;
@@ -69,6 +71,13 @@ struct LoadedScene {
     glm::vec3 startingCameraPosition{ 0.f };
     glm::vec3 startingCameraForward{ 0.f, 0.f, -1.f };
 };
+
+static shaders::DrawBounds WorldBounds(const glm::mat4& model, const glm::vec3 localMin, const glm::vec3 localMax) {
+    const glm::vec3 center = model * glm::vec4((localMin + localMax) * 0.5f, 1.f);
+    const glm::mat3 linear(model);
+    const glm::mat3 absLinear(glm::abs(linear[0]), glm::abs(linear[1]), glm::abs(linear[2]));
+    return { .center = center, .extent = absLinear * ((localMax - localMin) * 0.5f) };
+}
 
 struct DecodedImage {
     size_t imageIndex = 0;
@@ -276,6 +285,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
         uint32_t firstIndex, indexCount;
         int32_t vertexOffset;
         uint32_t materialIndex;
+        glm::vec3 boundsMin, boundsMax;
     };
     std::vector<std::vector<Primitive>> meshes(gltf.meshes.size());
     for (size_t meshIndex = 0; meshIndex < gltf.meshes.size(); meshIndex++) {
@@ -284,8 +294,12 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
             const size_t base = scene.vertices.size();
             const fastgltf::Accessor& positions = gltf.accessors[p.findAttribute("POSITION")->accessorIndex];
             scene.vertices.resize(base + positions.count, shaders::Vertex{ .normal = { 0.f, 1.f, 0.f }, .tangent = { 1.f, 0.f, 0.f, 1.f } });
+            glm::vec3 boundsMin(std::numeric_limits<float>::max());
+            glm::vec3 boundsMax(std::numeric_limits<float>::lowest());
             fastgltf::iterateAccessorWithIndex<glm::vec3>(gltf, positions, [&](glm::vec3 v, size_t i) {
                 scene.vertices[base + i].position = v;
+                boundsMin = glm::min(boundsMin, v);
+                boundsMax = glm::max(boundsMax, v);
             });
             if (auto it = p.findAttribute("NORMAL"); it != p.attributes.end())
                 fastgltf::iterateAccessorWithIndex<glm::vec3>(gltf, gltf.accessors[it->accessorIndex], [&](glm::vec3 v, size_t i) {
@@ -310,6 +324,8 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
                 .indexCount = static_cast<uint32_t>(indices.count),
                 .vertexOffset = static_cast<int32_t>(base),
                 .materialIndex = static_cast<uint32_t>(p.materialIndex.value_or(0)),
+                .boundsMin = boundsMin,
+                .boundsMax = boundsMax,
             });
         }
     }
@@ -346,6 +362,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
                 .firstInstance = static_cast<uint32_t>(scene.draws.size()),
             };
             scene.draws.push_back({ .model = model, .normalMatrix = normalMatrix, .materialIndex = p.materialIndex });
+            scene.bounds.push_back(WorldBounds(model, p.boundsMin, p.boundsMax));
             (culled[p.materialIndex] ? scene.commands : twoSided).push_back(command);
         }
     });

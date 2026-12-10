@@ -235,13 +235,13 @@ namespace mythril {
         ASSERT_PASS(!IsStructureAccess(access), _passSource, "declares buffer '{}' with an acceleration structure access. Import the structure with importAccelerationStructure and declare that.", _rGraph._buffers[GraphBufferAccess::index(buffer)].debugName);
         declare(buffer, access);
     }
-    void BasePassBuilder::attachment(const GraphTexture texture, const AttachmentOptions& options) {
+    void BasePassBuilder::attachment(const TextureDesc& texDesc, const AttachmentOptions& options) {
         _passSource.attachmentOperations.push_back({
-            .texDesc = TextureDesc{ texture },
+            .texDesc = texDesc,
             .clearValue = options.clearValue,
             .loadOp = options.loadOp,
             .storeOp = options.storeOp,
-            .version = _rGraph.useVersion(texture, true),
+            .version = _rGraph.useVersion(texDesc.texture, true),
         });
     }
     void BasePassBuilder::attachment(const GraphTexture texture, const GraphTexture resolve, const AttachmentOptions& options) {
@@ -916,6 +916,29 @@ namespace mythril {
         return nullptr;
     }
 
+    template<typename Fn>
+    static void ForEachAttachmentTarget(const CompiledPass& pass, Fn&& fn) {
+        const auto visit = [&](const AttachmentInfo& attachment) {
+            fn(attachment.target);
+            if (attachment.resolveTarget.has_value())
+                fn(*attachment.resolveTarget);
+        };
+        for (const AttachmentInfo& attachment: pass.colorAttachments)
+            visit(attachment);
+        if (pass.depthAttachment.has_value())
+            visit(*pass.depthAttachment);
+    }
+
+    static bool SharesAttachmentSubresource(const CompiledPass& group, const CompiledPass& next) {
+        bool shares = false;
+        ForEachAttachmentTarget(group, [&](const AttachmentTarget& a) {
+            ForEachAttachmentTarget(next, [&](const AttachmentTarget& b) {
+                shares |= a.resource == b.resource && a.range.overlaps(b.range);
+            });
+        });
+        return shares;
+    }
+
     struct PassResourceUse {
         explicit PassResourceUse(std::pmr::memory_resource* resource) :
             attachments(resource),
@@ -1246,10 +1269,7 @@ namespace mythril {
         for (size_t g = 0; g + 1 < scheduled.groups.size(); ++g) {
             const CompilingPass& group = records[scheduled.groups[g].front()];
             const CompilingPass& next = records[scheduled.groups[g + 1].front()];
-            const bool sharesAttachment = std::ranges::any_of(next.use.attachments, [&](const GraphTexture texture) {
-                return group.use.attachments.contains(texture);
-            });
-            if (!sharesAttachment || group.pass.type != PassDesc::Type::Graphics || next.pass.type != PassDesc::Type::Graphics)
+            if (!SharesAttachmentSubresource(group.pass, next.pass) || group.pass.type != PassDesc::Type::Graphics || next.pass.type != PassDesc::Type::Graphics)
                 continue;
             const char* blocker = MergeBlocker(group, next);
             if (blocker == kDepthOnOneBlocker)

@@ -25,6 +25,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "SceneLoader.h"
 #include "Shadow.shadergen.h"
+#include "CascadeCull.shadergen.h"
 #include "Tonemap.shadergen.h"
 #include "Histogram.shadergen.h"
 #include "Sky.shadergen.h"
@@ -77,7 +78,7 @@ static glm::mat4 FitCascade(const std::array<glm::vec3, 8>& corners, const glm::
 }
 
 struct CascadeSettings {
-    float distance = 60.f;
+    float distance = 50.f;
     // 0 spaces uniformly, 1 logarithmically
     float splitLambda = 0.85f;
     float overlap = 0.1f;
@@ -231,16 +232,24 @@ int main() {
             .cull = mythril::CullMode::BACK,
             .debugName = "Tonemap Pipeline",
         });
-        // the near two cascades render every frame and the far two take turns, a pipeline is built for one view mask
+        // the near two cascades render every frame and the far two take turns
         static_assert(shaders::Shared::kCascadeCount == 4);
         constexpr std::array<uint32_t, 3> kCascadeMasks = { 0b1111, 0b0111, 0b1011 };
-        const auto createShadowPipeline = [&] {
-            return ctx->createGraphicsPipeline({ .vertexShader = { shadowShader },
-                .fragmentShader = { shadowShader },
-                .cull = mythril::CullMode::BACK,
-                .debugName = "Shadow Pipeline" });
-        };
-        std::array<mythril::GraphicsPipeline, kCascadeMasks.size()> shadowPipelines = { createShadowPipeline(), createShadowPipeline(), createShadowPipeline() };
+        constexpr std::array<const char*, shaders::Shared::kCascadeCount> kCascadePassNames = { "cascade 0", "cascade 1", "cascade 2", "cascade 3" };
+        mythril::GraphicsPipeline shadowPipeline = ctx->createGraphicsPipeline({
+            .vertexShader = { shadowShader },
+            .fragmentShader = { shadowShader },
+            .cull = mythril::CullMode::BACK,
+            .debugName = "Shadow Pipeline",
+        });
+        mythril::Shader cascadeCullShader = ctx->createShader({
+            .path = kDataDir / shaders::CascadeCull::kSpirvFile,
+            .debugName = "Cascade Cull Shader",
+        });
+        mythril::ComputePipeline cascadeCullPipeline = ctx->createComputePipeline({
+            .shader = cascadeCullShader.handle(),
+            .debugName = "Cascade Cull Pipeline",
+        });
 
         mythril::Sampler repeatSampler = ctx->createSampler({
             .magFilter = mythril::SamplerFilter::Linear,
@@ -268,7 +277,7 @@ int main() {
         // lux, candela and nits throughout. the file's sun has intensity 0 and its emissive factors are 400x below the candela of the lamps they sit in
         constexpr float kSunIlluminance = 100000.f;
         constexpr float kEmissiveNits = 400.f;
-        constexpr float kDayAmbientIlluminance = 5000.f;
+        constexpr float kDayAmbientIlluminance = 1000.f;
         constexpr float kNightAmbientIlluminance = 0.05f;
         constexpr glm::vec3 kDaySkyColor = { 4600.f, 6200.f, 8500.f };
         constexpr glm::vec3 kNightSkyColor = { 0.01f, 0.015f, 0.03f };
@@ -399,6 +408,11 @@ int main() {
         const size_t maxLightBytes = sizeof(shaders::LightSources) + bistro.pointLights.size() * sizeof(shaders::PointLight);
         const mythril::GraphBuffer rgLights = graph.createBuffer({ .size = maxLightBytes, .initialData = lightBytes, .debugName = "Bistro Lights" });
         const uint32_t opaqueCount = bistro.opaqueCommandCount;
+        const mythril::GraphBuffer rgBounds = graph.createBuffer({ .initialData = bistro.bounds, .debugName = "Bistro Draw Bounds" });
+        const mythril::GraphBuffer rgCascadeCommands = graph.createBuffer({
+            .size = shaders::Shared::kCascadeCount * opaqueCount * sizeof(VkDrawIndexedIndirectCommand),
+            .debugName = "Cascade Indirect Commands",
+        });
         const uint32_t twoSidedCount = static_cast<uint32_t>(bistro.commands.size()) - opaqueCount;
 
         const glm::vec3 forward = bistro.startingCameraForward;
@@ -425,12 +439,12 @@ int main() {
 
         const mythril::GraphTexture rgColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
-            .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+            .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32,
             .debugName = "Color Texture",
         });
         const mythril::GraphTexture rgEmissionTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
-            .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+            .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32,
             .debugName = "Emission Texture",
         });
         const mythril::GraphTexture rgDisplayTarget = graph.createTexture({
@@ -440,13 +454,13 @@ int main() {
         });
         const mythril::GraphTexture rgMsaaColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
-            .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+            .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32,
             .samples = mythril::SampleCount::X4,
             .debugName = "MSAA Color Texture",
         });
         const mythril::GraphTexture rgMsaaEmissionTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
-            .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+            .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32,
             .samples = mythril::SampleCount::X4,
             .debugName = "MSAA Emission Texture",
         });
@@ -456,10 +470,12 @@ int main() {
             .samples = mythril::SampleCount::X4,
             .debugName = "MSAA Depth Texture",
         });
-        const mythril::GraphTexture cascadeTexture = graph.createPersistentTexture({ .dimension = { shaders::Shared::kCascadeSize, shaders::Shared::kCascadeSize },
+        const mythril::GraphTexture cascadeTexture = graph.createPersistentTexture({
+            .dimension = { shaders::Shared::kCascadeSize, shaders::Shared::kCascadeSize },
             .format = VK_FORMAT_D16_UNORM,
             .numLayers = shaders::Shared::kCascadeCount,
-            .debugName = "Sun Cascades" });
+            .debugName = "Sun Cascades",
+        });
         const mythril::TextureHandle cascades = graph.exportTexture(cascadeTexture);
         std::array<mythril::TextureHandle, shaders::Shared::kCascadeCount> cascadeLayerViews;
         for (uint32_t i = 0; i < cascadeLayerViews.size(); i++) {
@@ -486,10 +502,15 @@ int main() {
             ImGui::End();
         };
 
+        struct CascadeCullPass {
+            mythril::ComputePipelineHandle pipeline;
+            shaders::CascadeCullPushConstant push{};
+        };
         struct CascadePass {
             mythril::GraphicsPipelineHandle shadowPipeline;
             mythril::GraphBuffer indices;
             mythril::GraphBuffer commands;
+            VkDeviceSize commandOffset = 0;
             uint32_t opaqueCount = 0;
             shaders::ShadowPushConstant push{};
         };
@@ -558,37 +579,65 @@ int main() {
             });
 
 
-            graph.addGraphicsPass<CascadePass>("cascades", [&](mythril::GraphicsPassBuilder& b, CascadePass& d) {
-                b.attachment(cascadeTexture, {
-                    .clearValue = mythril::ClearValue::depth(1.f, 0),
-                    .loadOp = mythril::LoadOp::CLEAR,
-                    .storeOp = mythril::StoreOp::STORE,
-                });
-                b.multiview(shaders::Shared::kCascadeCount, cascadeMask);
+            graph.addComputePass<CascadeCullPass>("cascade_cull", [&](mythril::ComputePassBuilder& b, CascadeCullPass& d) {
                 b.dependency(rgCascades, mythril::BufferAccess::ShaderRead);
-                b.dependency(rgPositions, mythril::BufferAccess::ShaderRead);
-                b.dependency(rgDraws, mythril::BufferAccess::ShaderRead);
-                b.dependency(rgIndices, mythril::BufferAccess::IndexRead);
-                b.dependency(rgCommands, mythril::BufferAccess::IndirectRead);
+                b.dependency(rgBounds, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgCommands, mythril::BufferAccess::ShaderRead);
+                b.dependency(rgCascadeCommands, mythril::BufferAccess::ShaderWrite);
                 d = {
-                    .shadowPipeline = shadowPipelines[cascadeSchedule].handle(),
-                    .indices = rgIndices,
-                    .commands = rgCommands,
-                    .opaqueCount = opaqueCount,
+                    .pipeline = cascadeCullPipeline.handle(),
                     .push = {
                         .cascades = b.gpuAddress(rgCascades),
-                        .positions = b.gpuAddress(rgPositions),
-                        .draws = b.gpuAddress(rgDraws),
+                        .bounds = b.gpuAddress(rgBounds),
+                        .commands = b.gpuAddress(rgCommands),
+                        .culled = b.gpuAddress(rgCascadeCommands),
+                        .drawCount = opaqueCount,
+                        .cascadeMask = cascadeMask,
                     },
                 };
             },
-                [](const CascadePass& d, mythril::GraphicsCmd& cmd) {
-                    cmd.cmdBindDepthState({ mythril::CompareOp::Less, true });
-                    cmd.cmdBindIndexBuffer(d.indices);
-                    cmd.cmdBindGraphicsPipeline(d.shadowPipeline);
+                [](const CascadeCullPass& d, mythril::ComputeCmd& cmd) {
+                    cmd.cmdBindComputePipeline(d.pipeline);
                     cmd.cmdPushConstants(d.push);
-                    cmd.cmdDrawIndexedIndirect(d.commands, 0, d.opaqueCount);
+                    cmd.cmdDispatchThreadGroup(sample::GroupsFor({ d.push.drawCount }, shaders::CascadeCull::kThreadGroupSize));
                 });
+            for (uint32_t i = 0; i < shaders::Shared::kCascadeCount; i++) {
+                if ((cascadeMask & (1u << i)) == 0) continue;
+                graph.addGraphicsPass<CascadePass>(kCascadePassNames[i], [&](mythril::GraphicsPassBuilder& b, CascadePass& d) {
+                    mythril::TextureDesc layer(cascadeTexture);
+                    layer.baseLayer = i;
+                    b.attachment(layer, {
+                        .clearValue = mythril::ClearValue::depth(1.f, 0),
+                        .loadOp = mythril::LoadOp::CLEAR,
+                        .storeOp = mythril::StoreOp::STORE,
+                    });
+                    b.dependency(rgCascades, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rgPositions, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rgDraws, mythril::BufferAccess::ShaderRead);
+                    b.dependency(rgIndices, mythril::BufferAccess::IndexRead);
+                    b.dependency(rgCascadeCommands, mythril::BufferAccess::IndirectRead);
+                    d = {
+                        .shadowPipeline = shadowPipeline.handle(),
+                        .indices = rgIndices,
+                        .commands = rgCascadeCommands,
+                        .commandOffset = i * opaqueCount * sizeof(VkDrawIndexedIndirectCommand),
+                        .opaqueCount = opaqueCount,
+                        .push = {
+                            .cascades = b.gpuAddress(rgCascades),
+                            .positions = b.gpuAddress(rgPositions),
+                            .draws = b.gpuAddress(rgDraws),
+                            .cascade = i,
+                        },
+                    };
+                },
+                    [](const CascadePass& d, mythril::GraphicsCmd& cmd) {
+                        cmd.cmdBindDepthState({ mythril::CompareOp::Less, true });
+                        cmd.cmdBindIndexBuffer(d.indices);
+                        cmd.cmdBindGraphicsPipeline(d.shadowPipeline);
+                        cmd.cmdPushConstants(d.push);
+                        cmd.cmdDrawIndexedIndirect(d.commands, d.commandOffset, d.opaqueCount);
+                    });
+            }
 
             const bool lit = debugView == shaders::Scene::kDebugViewLit;
             graph.addGraphicsPass<ScenePass>("scene", [&](mythril::GraphicsPassBuilder& b, ScenePass& d) {

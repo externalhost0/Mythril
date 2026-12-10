@@ -115,7 +115,7 @@ namespace mythril {
         void dependency(GraphAccelerationStructure structure, AccelerationStructureAccess access);
         // asserts this pass declared the buffer first
         DeviceAddress gpuAddress(GraphBuffer buffer, size_t offset) const;
-        void attachment(GraphTexture texture, const AttachmentOptions& options);
+        void attachment(const TextureDesc& texDesc, const AttachmentOptions& options);
         void attachment(GraphTexture texture, GraphTexture resolve, const AttachmentOptions& options);
     private:
         void declare(GraphBuffer buffer, BufferAccess access);
@@ -134,8 +134,8 @@ namespace mythril {
     public:
         GraphicsPassBuilder() = delete;
 
-        void attachment(const GraphTexture texture, const AttachmentOptions& options) {
-            base.attachment(texture, options);
+        void attachment(const TextureDesc& texDesc, const AttachmentOptions& options) {
+            base.attachment(texDesc, options);
         }
         void attachment(const GraphTexture texture, const GraphTexture resolve, const AttachmentOptions& options) {
             base.attachment(texture, resolve, options);

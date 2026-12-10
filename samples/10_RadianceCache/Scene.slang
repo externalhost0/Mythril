@@ -67,7 +67,6 @@ struct ScenePushConstant {
     Ptr<Material> materials;
     DescriptorHandle<SamplerState> linearSampler;
     Ptr<LightSources> lights;
-    // address of the array after the header, set on the CPU so the shader never loads or casts a pointer
     Ptr<PointLight> pointLights;
     Ptr<Cascades> cascades;
     DescriptorHandle<Texture2DArray<float>> shadowMap;
@@ -142,19 +141,28 @@ float edgeDistance(float3 c) {
     return min(min(c.x, 1 - c.x), min(c.y, 1 - c.y)) - 3.0 / kCascadeSize;
 }
 
+struct CascadeHit {
+    uint index;
+    float3 coord;
+};
+
 // the first map that contains the point is the sharpest, the sphere fit makes each map cover more than its slice
-uint cascadeIndex(float3 p, uint first) {
-    uint i = first;
-    while (i < kCascadeCount && edgeDistance(shadowCoord(p, i)) <= 0) i++;
-    return i;
+CascadeHit findCascade(float3 p, uint first) {
+    CascadeHit hit = { first, float3(0) };
+    for (; hit.index < kCascadeCount; hit.index++) {
+        hit.coord = shadowCoord(p, hit.index);
+        if (edgeDistance(hit.coord) > 0) break;
+    }
+    return hit;
 }
 
-float cascadeVisibility(float3 p, uint i) {
-    if (i == kCascadeCount) return 1;
-    const float3 c = shadowCoord(p, i);
+float cascadeVisibility(CascadeHit hit) {
+    if (hit.index == kCascadeCount) return 1;
+    const float3 c = hit.coord;
+    const uint i = hit.index;
     const float kBias = 0.002;
     const float depth = c.z - kBias;
-    // The Witness 5x5 tent filter from 9 bilinear compare taps, weights sum to 144
+    // The Witness 5x5 tent filter
     const float2 texel = c.xy * kCascadeSize;
     const float2 base = floor(texel + 0.5);
     const float2 st = texel + 0.5 - base;
@@ -171,23 +179,23 @@ float cascadeVisibility(float3 p, uint i) {
 }
 
 float sunVisibility(float3 p) {
-    const uint i = cascadeIndex(p, 0);
-    const float visibility = cascadeVisibility(p, i);
-    if (i == kCascadeCount) return visibility;
+    const CascadeHit hit = findCascade(p, 0);
+    const float visibility = cascadeVisibility(hit);
+    if (hit.index == kCascadeCount) return visibility;
     // fade into the next map that contains the point across the edge band
-    const float t = saturate(edgeDistance(shadowCoord(p, i)) / (0.5 * push.cascades[0].overlap));
+    const float t = saturate(edgeDistance(hit.coord) / (0.5 * push.cascades[0].overlap));
     if (t >= 1) return visibility;
-    return lerp(cascadeVisibility(p, cascadeIndex(p, i + 1)), visibility, t);
+    return lerp(cascadeVisibility(findCascade(p, hit.index + 1)), visibility, t);
 }
 
 float3 shadeSurface(v2f input, float3 albedo, float3 N) {
     const LightSources lights = *push.lights;
-    const float3 irradiance = lights.sun.irradiance(input.WorldPos, N) * sunVisibility(input.WorldPos)
-        + accumulate(push.pointLights, lights.pointCount, input.WorldPos, N);
+    float3 irradiance = lights.sun.irradiance(input.WorldPos, N);
+    if (any(irradiance > 0)) irradiance *= sunVisibility(input.WorldPos);
+    irradiance += accumulate(push.pointLights, lights.pointCount, input.WorldPos, N);
     return albedo * (push.ambient + irradiance) / kPi;
 }
 
-// pcg hash so neighbouring indices get unrelated colors
 float3 indexColor(uint i) {
     i = i * 747796405u + 2891336453u;
     i = ((i >> ((i >> 28u) + 4u)) ^ i) * 277803737u;
@@ -203,7 +211,7 @@ float3 debugColor(v2f input, float3 N) {
         case kDebugViewMaterialIndex: return indexColor(input.MaterialIndex);
         case kDebugViewCascade: {
             const float3 kColors[kCascadeCount + 1] = { float3(1, 0.2, 0.2), float3(0.2, 1, 0.2), float3(0.2, 0.4, 1), float3(1, 0.9, 0.2), float3(1) };
-            return kColors[cascadeIndex(input.WorldPos, 0)] * lerp(0.25, 1, sunVisibility(input.WorldPos));
+            return kColors[findCascade(input.WorldPos, 0).index] * lerp(0.25, 1, sunVisibility(input.WorldPos));
         }
         default: return float3(1, 0, 1);
     }
@@ -221,9 +229,10 @@ FSOutput fs_main(v2f input, bool isFrontFace: SV_IsFrontFace) {
 
     if (!isFrontFace) input.Normal = -input.Normal;
     const float3 N = shadingNormal(input, material);
-    FSOutput output;
     const bool lit = push.debugView == kDebugViewLit;
     const float exposure = push.exposure->exposure;
+
+    FSOutput output;
     output.FragColor = float4(lit ? shadeSurface(input, baseColor.rgb, N) * exposure : debugColor(input, N), 1);
     output.Emission = float4(lit ? material.emissiveFactor * material.emissiveTexture.Sample(push.linearSampler, input.UV).rgb * exposure : 0, 1);
     return output;
