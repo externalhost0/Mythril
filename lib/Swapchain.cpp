@@ -92,19 +92,8 @@ namespace mythril {
         VkSurfaceCapabilitiesKHR caps = {};
         VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_ctx._vkPhysicalDevice, _ctx._vkSurfaceKHR, &caps));
 
-        const bool storageOk = [](VkPhysicalDevice vk_physical_device, VkFormat format, VkImageUsageFlags supported_usage_flags) {
-            VkFormatProperties2 formatProps2 = {
-                .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-            };
-            vkGetPhysicalDeviceFormatProperties2(vk_physical_device, format, &formatProps2);
-            return (supported_usage_flags & VK_IMAGE_USAGE_STORAGE_BIT) != 0 && (formatProps2.formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
-        }(_ctx._vkPhysicalDevice, surfaceFormat.format, caps.supportedUsageFlags);
-
         // the swapchain needs TRANSFER_DST since blitting to it requires such
-        VkImageUsageFlags usage_flags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (storageOk) {
-            usage_flags |= VK_IMAGE_USAGE_STORAGE_BIT;
-        }
+        const VkImageUsageFlags usage_flags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
         const std::vector<VkPresentModeKHR> presentModes = [](VkPhysicalDevice device, VkSurfaceKHR surface) {
             uint32_t modeCount = 0;

@@ -218,7 +218,11 @@ namespace mythril {
         return UseVersion(_bufferProducers[GraphBufferAccess::index(buffer)], static_cast<uint32_t>(_frame->passDescriptions.size()), write);
     }
 
+    static bool IsStorageAccess(const TextureAccess access) {
+        return access == TextureAccess::StorageRead || access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite;
+    }
     void BasePassBuilder::dependency(const TextureDesc& texDesc, const TextureAccess access) {
+        ASSERT_PASS(!(IsStorageAccess(access) && IsBackBuffer(_rGraph._textures, texDesc.texture)), _passSource, "declares the back buffer with a storage access. Swapchain images are created without STORAGE usage so the driver can keep them losslessly compressed, and they are never in the bindless set. Write to a graph texture and blit it, or draw to the back buffer as an attachment.");
         _passSource.textureDependencyOperations.push_back({ texDesc, access, _rGraph.useVersion(texDesc.texture, isWrite(access)) });
     }
     void BasePassBuilder::declare(const GraphBuffer buffer, const BufferAccess access) {

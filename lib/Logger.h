@@ -60,13 +60,6 @@ namespace mythril {
 #endif
 
 
-// less commonly placed, used more for user
-#ifdef DEBUG
-#define LOG_CUSTOM(file, color, message, ...) fmt::print(file, fg(color), "{}\n", fmt::format(message __VA_OPT__(, __VA_ARGS__)))
-#else
-#define LOG_CUSTOM(file, color, message, ...) ((void)0)
-#endif
-
 // commonly placed logging
 #ifdef DEBUG
 #define LOG_SYSTEM(level, message, ...) fmt::print(GetLogLevelAsFile(level), fg((fmt::color)GetLogLevelAsColor(level)), "[{}] Source: {} | {}\n", GetLogLevelAsString(level), EXPANDED_FUNCTION, fmt::format(message __VA_OPT__(, __VA_ARGS__)))
