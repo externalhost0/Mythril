@@ -32,8 +32,6 @@ struct GpuTimeline {
     std::vector<Block> averaged;
     uint64_t frame = 0;
     bool showAverage = true;
-    static constexpr size_t kCpuHistory = 240;
-    std::array<float, kCpuHistory> cpuFrameHistory{};
     double cpuFrameMs = 0.0;
     double cpuBuildMs = 0.0;
     double cpuExecuteMs = 0.0;
@@ -50,7 +48,6 @@ struct GpuTimeline {
         ema(cpuFrameMs, frameMs);
         ema(cpuBuildMs, buildMs);
         ema(cpuExecuteMs, executeMs);
-        cpuFrameHistory[frame % kCpuHistory] = static_cast<float>(frameMs);
         hasCpu = true;
     }
     uint32_t firstQuery() const { return slot() * 2 * kMaxGroups; }
@@ -168,12 +165,8 @@ inline void DrawGpuTimeline(GpuTimeline& timeline) {
         busyMs += b.endMs - b.startMs;
         usedQueue[static_cast<size_t>(b.queue)] = true;
     }
-    if (timeline.hasCpu) {
+    if (timeline.hasCpu)
         ImGui::Text("CPU frame %.3f ms (%.0f fps), graph build + compile %.3f ms, execute %.3f ms (includes frame wait)", timeline.cpuFrameMs, 1000.0 / std::max(timeline.cpuFrameMs, 1e-6), timeline.cpuBuildMs, timeline.cpuExecuteMs);
-        const float peak = *std::ranges::max_element(timeline.cpuFrameHistory);
-        // offset starts the plot at the oldest sample so new frames enter on the right
-        ImGui::PlotLines("##cpuframe", timeline.cpuFrameHistory.data(), static_cast<int>(GpuTimeline::kCpuHistory), static_cast<int>(timeline.frame % GpuTimeline::kCpuHistory), nullptr, 0.f, std::max(peak, 1.f), { -FLT_MIN, ImGui::GetTextLineHeight() * 3.f });
-    }
     ImGui::Text("GPU frame %.3f ms, sum of passes %.3f ms", frameMs, busyMs);
     ImGui::SameLine(0.f, ImGui::GetStyle().ItemSpacing.x * 4.f);
     ImGui::Checkbox("Average (EMA)", &timeline.showAverage);

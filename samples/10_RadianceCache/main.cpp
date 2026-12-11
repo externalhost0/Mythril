@@ -40,6 +40,7 @@
 // VK_DRIVER_FILES=$HOME/Projects/Company/kosmickrisp/install/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json
 
 constexpr uint32_t kLocalGridMaxCells = 128;
+constexpr VkFormat kSwapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
 struct LocalGridLayout {
     uint32_t width, height, cellSize;
@@ -141,10 +142,11 @@ int main() {
                 .with_default_swapchain({
                     .width = initialWindowSize.width,
                     .height = initialWindowSize.height,
-                    .format = VK_FORMAT_B8G8R8A8_UNORM,
+                    .format = kSwapchainFormat,
                     .presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR,
                 })
                 .with_ImGui({
+                    .format = kSwapchainFormat,
                     .windowInitFunction = [sdlWindow] {
                         ImGui_ImplSDL3_InitForVulkan(sdlWindow);
                     },
@@ -446,11 +448,6 @@ int main() {
             .size = mythril::RelativeSize{},
             .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32,
             .debugName = "Emission Texture",
-        });
-        const mythril::GraphTexture rgDisplayTarget = graph.createTexture({
-            .size = mythril::RelativeSize{},
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
-            .debugName = "Display Texture",
         });
         const mythril::GraphTexture rgMsaaColorTarget = graph.createTexture({
             .size = mythril::RelativeSize{},
@@ -844,7 +841,7 @@ int main() {
                 shaders::TonemapPushConstant push{};
             };
             graph.addGraphicsPass<TonemapPass>("tonemap", [&](mythril::GraphicsPassBuilder& b, TonemapPass& d) {
-                b.attachment(rgDisplayTarget, {
+                b.attachment(graph.backBuffer(), {
                     .loadOp = mythril::LoadOp::DONT_CARE,
                     .storeOp = mythril::StoreOp::STORE,
                 });
@@ -886,7 +883,7 @@ int main() {
                     cmd.cmdDraw(3);
                 });
             graph.addGraphicsPass("gui", [&](mythril::GraphicsPassBuilder& b, mythril::NoPassData&) {
-                b.attachment(rgDisplayTarget, {
+                b.attachment(graph.backBuffer(), {
                     .loadOp = mythril::LoadOp::LOAD,
                     .storeOp = mythril::StoreOp::STORE,
                 });
@@ -895,9 +892,6 @@ int main() {
                 [](const mythril::NoPassData&, mythril::GraphicsCmd& cmd) {
                     cmd.cmdDrawImGui();
                 });
-            graph.addTransferPass("present", [&](mythril::TransferBuilder& b) {
-                b.blit(rgDisplayTarget, graph.backBuffer());
-            });
         };
 
         GpuTimeline gpuTimeline{

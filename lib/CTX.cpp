@@ -854,6 +854,7 @@ namespace mythril {
         vkutil::SetObjectDebugName(_vkDevice, VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<uint64_t>(pipeline._shared.core._vkPipeline), pipeline.getDebugName().data());
         // good to go, maybe later you could return it
     }
+
     void CTX::resolveRayTracingPipelineImpl(AllocatedRayTracingPipeline& pipeline) {
         MYTH_PROFILER_FUNCTION_COLOR(MYTH_PROFILER_COLOR_CREATE);
 #ifdef DEBUG
