@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <ranges>
 #include <tuple>
 
@@ -609,17 +610,17 @@ namespace mythril {
         std::vector<VkSpecializationMapEntry> mapEntriesData;
         std::vector<std::byte> packedData;
     };
-    static std::unique_ptr<SpecializationInfoBundle> BuildSpecializationInfoBundle(SpecializationConstantEntry* pEntries, uint32_t entryCount, const SpecializationInfo& info) {
+    static std::optional<SpecializationInfoBundle> BuildSpecializationInfoBundle(SpecializationConstantEntry* pEntries, uint32_t entryCount, const SpecializationInfo& info) {
         // if entryCount is 0 just save ourselves time
         if (entryCount < 1)
-            return nullptr;
+            return std::nullopt;
         // the pipeline's entries are shared by every stage, a stage with no specialization constants ignores them
         if (info.nameToID.empty())
-            return nullptr;
+            return std::nullopt;
         const std::unordered_map<std::string, int>& map = info.nameToID;
 
-        auto bundle = std::make_unique<SpecializationInfoBundle>();
-        bundle->mapEntriesData.reserve(entryCount);
+        SpecializationInfoBundle bundle;
+        bundle.mapEntriesData.reserve(entryCount);
 
         size_t offset = 0;
         for (uint32_t i_entry = 0; i_entry < entryCount; i_entry++) {
@@ -628,22 +629,22 @@ namespace mythril {
             vk_entry.size = spec_entry.size;
             vk_entry.offset = offset;
             vk_entry.constantID = ResolveSpecializationConstantID(spec_entry.identifier, map);
-            bundle->mapEntriesData.push_back(vk_entry);
+            bundle.mapEntriesData.push_back(vk_entry);
             offset += spec_entry.size;
         }
 
         // make packed structure
-        bundle->packedData.resize(offset);
+        bundle.packedData.resize(offset);
         for (uint32_t i = 0; i < entryCount; i++) {
             const SpecializationConstantEntry& spec_entry = pEntries[i];
-            const size_t dstOffset = bundle->mapEntriesData[i].offset;
-            std::memcpy(bundle->packedData.data() + dstOffset, spec_entry.data, spec_entry.size);
+            const size_t dstOffset = bundle.mapEntriesData[i].offset;
+            std::memcpy(bundle.packedData.data() + dstOffset, spec_entry.data, spec_entry.size);
         }
 
-        bundle->vkInfo.mapEntryCount = bundle->mapEntriesData.size();
-        bundle->vkInfo.pMapEntries = bundle->mapEntriesData.data();
-        bundle->vkInfo.dataSize = bundle->packedData.size();
-        bundle->vkInfo.pData = bundle->packedData.data();
+        bundle.vkInfo.mapEntryCount = bundle.mapEntriesData.size();
+        bundle.vkInfo.pMapEntries = bundle.mapEntriesData.data();
+        bundle.vkInfo.dataSize = bundle.packedData.size();
+        bundle.vkInfo.pData = bundle.packedData.data();
 
         return bundle;
     }
@@ -672,7 +673,7 @@ namespace mythril {
         }
         // a compute pipeline only has one shader anyways
         const AllocatedShader* shader = _shaderPool.get(spec.shader);
-        const std::unique_ptr<SpecializationInfoBundle> spec_constants_bundle = BuildSpecializationInfoBundle(spec.specConstants, sc_count, shader->_specializationInfo);
+        const std::optional<SpecializationInfoBundle> spec_constants_bundle = BuildSpecializationInfoBundle(spec.specConstants, sc_count, shader->_specializationInfo);
 
         VkPipelineShaderStageCreateInfo shader_stage_ci = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -723,7 +724,7 @@ namespace mythril {
 
         std::vector<VkPipelineShaderStageCreateInfo> createInfoShaderStages(kMaxRayTracingShaderStages);
         // pSpecializationInfo points into these, so they must outlive vkCreateRayTracingPipelinesKHR
-        std::vector<std::unique_ptr<SpecializationInfoBundle>> specConstantsBundles;
+        std::vector<std::optional<SpecializationInfoBundle>> specConstantsBundles;
         specConstantsBundles.reserve(kMaxRayTracingShaderStages);
         auto addStage = [this, sc_count, &spec, &numShaderStages, &createInfoShaderStages, &specConstantsBundles](VkShaderStageFlagBits stageFlag, const ShaderStage& shaderStage) -> uint32_t {
             if (shaderStage.handle.empty())
@@ -732,7 +733,7 @@ namespace mythril {
             ASSERT_MSG(shader, "A shader for raytracing pipeline: '{}' was destroyed or moved.", spec.debugName);
             ASSERT_MSG(shaderStage.entryPoint, "RayTracing shaders have no default entry point, one must be given for raytracing pipeline: '{}'.", spec.debugName);
             specConstantsBundles.push_back(BuildSpecializationInfoBundle(spec.specConstants, sc_count, shader->_specializationInfo));
-            const SpecializationInfoBundle* bundle = specConstantsBundles.back().get();
+            const std::optional<SpecializationInfoBundle>& bundle = specConstantsBundles.back();
             createInfoShaderStages[numShaderStages] = {
                 .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                 .pNext = nullptr,
@@ -1032,7 +1033,7 @@ namespace mythril {
         std::vector<PipelineLayoutSignature> pipeline_layout_signatures = {};
 
         ShaderStage& vertStage = spec.vertexShader;
-        std::unique_ptr<SpecializationInfoBundle> vertSpecConstantsBundle;
+        std::optional<SpecializationInfoBundle> vertSpecConstantsBundle;
         if (vertStage.valid()) {
             if (!vertStage.entryPoint) {
                 vertStage.entryPoint = kVertexEntryPoint;
@@ -1044,7 +1045,7 @@ namespace mythril {
             pipeline_layout_signatures.push_back(shader->_pipelineSignature);
         }
         ShaderStage& fragStage = spec.fragmentShader;
-        std::unique_ptr<SpecializationInfoBundle> fragSpecConstantsBundle;
+        std::optional<SpecializationInfoBundle> fragSpecConstantsBundle;
         if (fragStage.valid()) {
             if (!fragStage.entryPoint) {
                 fragStage.entryPoint = kFragmentEntryPoint;
