@@ -114,6 +114,7 @@ CPMAddPackage(
         NAME VulkanMemoryAllocator
         GITHUB_REPOSITORY "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator"
         GIT_TAG v3.3.0
+        SYSTEM YES # silence -Wnullability-completeness
 )
 
 CPMAddPackage(

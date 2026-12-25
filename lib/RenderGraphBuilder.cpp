@@ -291,6 +291,7 @@ namespace mythril {
         return GraphExtent{ static_cast<uint32_t>(_extents.size() - 1) };
     }
 
+    // for upscaling/downscaling while following the window
     void RenderGraph::setExtent(const GraphExtent extent, const Dimensions dimensions) {
         ASSERT_MSG(extent != GraphExtent::swapchain(), "The swapchain extent follows CTX::recreateSwapchain and cannot be set.");
         ASSERT_MSG(extent._index < _extents.size(), "GraphExtent does not belong to this RenderGraph.");

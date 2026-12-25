@@ -39,7 +39,7 @@ struct GpuTimeline {
 
     uint32_t slot() const { return static_cast<uint32_t>(frame % kSlots); }
 
-    // buildMs covers reset, build and compile, executeMs also holds the wait for a free frame and the swapchain image
+    // buildMs covers only reset, build and compile, executeMs also holds the wait for a free frame and the swapchain image
     void recordCpu(const double frameMs, const double buildMs, const double executeMs) {
         constexpr double kAlpha = 0.05;
         const auto ema = [&](double& avg, const double v) {

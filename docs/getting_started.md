@@ -21,7 +21,7 @@
 
 You are expected to manage the windowing system yourself, however `Mythril` is built to allow ANY windowing system as long as you can get an instance of VkSurfaceKHR from it, the examples use SDL3 and therefore show how you might retrieve it via other similar libraries.
 
-The majority of operations you will be performing are the creation of our Vulkan objects and setting up your rendergraph, and basically everything your application submits to the GPU will take place inside the rendergraph's setup/execute lambdas, [read more](#rendergraph).
+The majority of operations you will be performing are the creation of our Vulkan objects and setting up your rendergraph, and basically everything your application submits to the GPU will take place inside the rendergraph's setup/execute steps, [read more](#rendergraph).
 
 Throughout this document `mythril::CTX` and `CTX` are synonymous, and lowercase "ctx" is just an instance of it.
 
@@ -77,7 +77,7 @@ Once you have your `mythril::CTX` instance you can do anything!
 
 # Resources
 
-All resources are created through `mythril::CTX` and returned as RAII wrapper types. 
+All resources are created from either `mythril::CTX` or `mythril::RenderGraph` and returned as RAII wrapper types. 
 Resources are automatically destroyed when their wrapper goes out of scope. 
 If you need early explicit cleanup, every wrapper exposes a `CTX::destroy(handle)` path but is only necessary in some edge cases and is generally recommended to avoid using.
 If you want to manually manage your resources you can also call `.release()` on any resources, this will return the actual handle of the object and allow you to move it around without it being destroyed after leaving scope. 
