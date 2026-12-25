@@ -1,0 +1,16 @@
+function(resolve_cpm_source_cache)
+    if(CPM_SOURCE_CACHE OR DEFINED ENV{CPM_SOURCE_CACHE})
+        return()
+    endif()
+
+    if(DEFINED ENV{HOME})
+        set(home_dir "$ENV{HOME}")
+    elseif(DEFINED ENV{USERPROFILE})
+        set(home_dir "$ENV{USERPROFILE}")
+    else()
+        return()
+    endif()
+
+    file(TO_CMAKE_PATH "${home_dir}" home_dir)
+    set(CPM_SOURCE_CACHE "${home_dir}/.cache/CPM" CACHE PATH "CPM source cache")
+endfunction()

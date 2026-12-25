@@ -40,7 +40,7 @@ namespace mythril {
     };
     constexpr const char* GetLogLevelAsString(LogType level) { return level_strings[(int)level]; }
     constexpr uint32_t GetLogLevelAsColor(LogType level) { return level_colors[(int)level]; }
-    constexpr FILE* GetLogLevelAsFile(LogType level) { return level_channels[(int)level]; }
+    inline FILE* GetLogLevelAsFile(LogType level) { return level_channels[(int)level]; }
 
     // way to get namespaces and class prefixes without other stuff
     constexpr std::string_view StripPrettyFunction(std::string_view pretty) {

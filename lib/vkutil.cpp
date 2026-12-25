@@ -13,15 +13,6 @@
 #include <volk.h>
 
 namespace mythril::vkutil {
-    enum class IOSurfacePixelFormat : uint32_t {
-        Unknown = 0,
-        BGRA8888 = 'BGRA', // 0x42475241
-        RGBA8888 = 'RGBA', // 0x52474241
-        Luminance8 = 'L008', // 0x4C303038
-        NV12 = '420v', // 0x34323076
-        YUV420P = 'y420', // 0x79343230
-    };
-
     struct TextureFormatProperties {
         const VkFormat format = VK_FORMAT_UNDEFINED;
         const uint8_t bytesPerBlock = 1;

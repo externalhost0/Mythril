@@ -66,6 +66,8 @@ endif()
 # ==================== CPM Package Manager ====================
 set(CPM_USE_NAMED_CACHE_DIRECTORIES ON)
 include(cmake/QuietDeps.cmake)
+include(cmake/CpmCache.cmake)
+resolve_cpm_source_cache()
 QUIET_DEPS_START()
 include(cmake/CPM.cmake)
 QUIET_DEPS_END()
