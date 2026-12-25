@@ -45,9 +45,7 @@ package("mythril")
         end
         if tracy_gpu then
             package:add("defines", "MYTH_ENABLED_TRACY_GPU", "TRACY_VK_USE_SYMBOL_TABLE")
-            if package:is_plat("macosx") then
-                package:add("defines", "TRACY_VK_QUERY_COUNT=4096")
-            elseif tracy_commands then
+            if tracy_commands and not package:is_plat("macosx") then
                 package:add("defines", "MYTH_ENABLED_TRACY_GPU_COMMANDS")
             end
         end

@@ -26,7 +26,7 @@ set(SAMPLE_03_CubeMSAA_REQUIRES           "")
 set(SAMPLE_04_PostProcessingCube_REQUIRES "")
 set(SAMPLE_05_ImGui_REQUIRES              "MYTH_ENABLE_IMGUI_STANDARD")
 set(SAMPLE_06_ComplexShader_REQUIRES      "MYTH_ENABLE_IMGUI_STANDARD")
-set(SAMPLE_07_CompleteScene_REQUIRES      "MYTH_ENABLE_IMGUI_STANDARD;MYTH_ENABLE_TRACY")
+set(SAMPLE_07_CompleteScene_REQUIRES      "MYTH_ENABLE_IMGUI_STANDARD")
 set(SAMPLE_09_Skinning_REQUIRES           "MYTH_ENABLE_IMGUI_STANDARD")
 set(SAMPLE_10_RadianceCache_REQUIRES      "")
 set(ALL_SAMPLES
@@ -179,10 +179,9 @@ if(MYTH_ENABLE_TRACY)
     CPMAddPackage(
             NAME tracy
             GITHUB_REPOSITORY "wolfpld/tracy"
-            GIT_TAG "v0.13.1"
-            PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/tracy-vk-query-count.patch"
+            GIT_TAG "v0.15.1"
             OPTIONS
-            "TRACY_ENABLE=ON"
+            "TRACY_ENABLE ON"
     )
 endif()
 
@@ -293,10 +292,6 @@ if(MYTH_ENABLE_TRACY)
                 MYTH_ENABLED_TRACY_GPU
                 TRACY_VK_USE_SYMBOL_TABLE
         )
-        if(APPLE)
-            # MoltenVK silently emulates timestamp pools larger than Metal's 32KB counter buffer limit
-            target_compile_definitions(mythril PUBLIC TRACY_VK_QUERY_COUNT=4096)
-        endif()
         if(MYTH_ENABLE_TRACY_GPU_COMMANDS)
             if(APPLE)
                 message(WARNING "MYTH_ENABLE_TRACY_GPU_COMMANDS is ignored on Apple")
