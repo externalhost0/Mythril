@@ -133,13 +133,13 @@ namespace mythril {
             };
         }
     };
-    static_assert(Swizzle::Swizzle_Default == (uint32_t)VK_COMPONENT_SWIZZLE_IDENTITY);
-    static_assert(Swizzle::Swizzle_0 == (uint32_t)VK_COMPONENT_SWIZZLE_ZERO);
-    static_assert(Swizzle::Swizzle_1 == (uint32_t)VK_COMPONENT_SWIZZLE_ONE);
-    static_assert(Swizzle::Swizzle_R == (uint32_t)VK_COMPONENT_SWIZZLE_R);
-    static_assert(Swizzle::Swizzle_G == (uint32_t)VK_COMPONENT_SWIZZLE_G);
-    static_assert(Swizzle::Swizzle_B == (uint32_t)VK_COMPONENT_SWIZZLE_B);
-    static_assert(Swizzle::Swizzle_A == (uint32_t)VK_COMPONENT_SWIZZLE_A);
+    static_assert(Swizzle::Swizzle_Default == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_IDENTITY));
+    static_assert(Swizzle::Swizzle_0 == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_ZERO));
+    static_assert(Swizzle::Swizzle_1 == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_ONE));
+    static_assert(Swizzle::Swizzle_R == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_R));
+    static_assert(Swizzle::Swizzle_G == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_G));
+    static_assert(Swizzle::Swizzle_B == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_B));
+    static_assert(Swizzle::Swizzle_A == static_cast<uint32_t>(VK_COMPONENT_SWIZZLE_A));
 
 
     // Specs should be low level but still a thin wrapper around the info creation processes need

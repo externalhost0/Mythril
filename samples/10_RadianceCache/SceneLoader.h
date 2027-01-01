@@ -9,6 +9,8 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -17,6 +19,7 @@
 #include <fastgltf/tools.hpp>
 #include <fastgltf/types.hpp>
 #include <glm/glm.hpp>
+#include <meshoptimizer.h>
 #include <stb_image.h>
 #ifdef __APPLE__
 #include <pthread/qos.h>
@@ -209,6 +212,28 @@ private:
     std::vector<std::jthread> _workers;
 };
 
+// makes the provoking vertex of triangle t have local index t, which hands the vis pass its triangle id without SV_PrimitiveID
+static void ReindexForProvokingVertex(LoadedScene& scene, const size_t base, const size_t firstIndex) {
+    const std::span<uint32_t> local = std::span(scene.indices).subspan(firstIndex);
+    const std::vector<shaders::Vertex> original(scene.vertices.begin() + base, scene.vertices.end());
+    std::vector<uint32_t> ordered(local.size());
+    meshopt_optimizeVertexCache(ordered.data(), local.data(), local.size(), original.size());
+
+    std::vector<uint32_t> reorder(original.size() + local.size() / 3);
+    reorder.resize(meshopt_generateProvokingIndexBuffer(local.data(), reorder.data(), ordered.data(), ordered.size(), original.size()));
+    scene.vertices.resize(base + reorder.size());
+    std::ranges::transform(reorder, scene.vertices.begin() + base, [&](const uint32_t v) {
+        return original[v];
+    });
+}
+
+constexpr glm::vec3 kStreetLampTint = { 1.82f, 0.83f, 0.27f };
+constexpr float kStreetLampBrightness = 0.45f;
+
+inline glm::vec3 StreetLampScale(std::string_view name) {
+    return name == "LMBR_000018b_bulb" ? kStreetLampTint * kStreetLampBrightness : glm::vec3(1.f);
+}
+
 inline LoadedScene LoadScene(const std::filesystem::path& path) {
     auto file = fastgltf::GltfDataBuffer::FromPath(path);
     SAMPLE_ASSERT_MSG(file.error() == fastgltf::Error::None, "Failed to read '{}'", path.string());
@@ -233,7 +258,8 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
             .specularFactor = glm::vec3(1.f),
             .glossinessFactor = 1.f,
         };
-        std::array<int32_t, static_cast<size_t>(MaterialTexture::Count)> images;
+        material.emissiveFactor *= StreetLampScale(m.name);
+        std::array<int32_t, static_cast<size_t>(MaterialTexture::Count)> images{};
         images.fill(kNoImage);
         const auto use = [&](const auto& info, MaterialTexture texture, VkFormat format) {
             if (!info) return;
@@ -254,6 +280,8 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
         } else {
             const auto& c = m.pbrData.baseColorFactor;
             material.baseColorFactor = { c.x(), c.y(), c.z(), c.w() };
+            material.specularFactor = glm::vec3(0.04f);
+            material.glossinessFactor = 1.f - m.pbrData.roughnessFactor;
             use(m.pbrData.baseColorTexture, MaterialTexture::BaseColor, VK_FORMAT_R8G8B8A8_SRGB);
         }
         use(m.normalTexture, MaterialTexture::Normal, VK_FORMAT_R8G8B8A8_UNORM);
@@ -319,6 +347,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
             const size_t firstIndex = scene.indices.size();
             scene.indices.resize(firstIndex + indices.count);
             fastgltf::copyFromAccessor<uint32_t>(gltf, indices, scene.indices.data() + firstIndex);
+            ReindexForProvokingVertex(scene, base, firstIndex);
             meshes[meshIndex].push_back({
                 .firstIndex = static_cast<uint32_t>(firstIndex),
                 .indexCount = static_cast<uint32_t>(indices.count),
@@ -340,7 +369,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
         }
         if (node.lightIndex) {
             const fastgltf::Light& l = gltf.lights[*node.lightIndex];
-            const glm::vec3 color = glm::vec3(l.color.x(), l.color.y(), l.color.z()) * static_cast<float>(l.intensity);
+            const glm::vec3 color = glm::vec3(l.color.x(), l.color.y(), l.color.z()) * static_cast<float>(l.intensity) * StreetLampScale(l.name);
             if (l.type == fastgltf::LightType::Point) {
                 const float range = static_cast<float>(l.range.value_or(0.f));
                 scene.pointLights.push_back({ .position = glm::vec3(model[3]), .invRangeSq = range > 0.f ? 1.f / (range * range) : 0.f, .color = color });
@@ -361,7 +390,7 @@ inline LoadedScene LoadScene(const std::filesystem::path& path) {
                 .vertexOffset = p.vertexOffset,
                 .firstInstance = static_cast<uint32_t>(scene.draws.size()),
             };
-            scene.draws.push_back({ .model = model, .normalMatrix = normalMatrix, .materialIndex = p.materialIndex });
+            scene.draws.push_back({ .model = model, .normalMatrix = normalMatrix, .materialIndex = p.materialIndex, .vertexOffset = p.vertexOffset, .firstIndex = p.firstIndex });
             scene.bounds.push_back(WorldBounds(model, p.boundsMin, p.boundsMax));
             (culled[p.materialIndex] ? scene.commands : twoSided).push_back(command);
         }
